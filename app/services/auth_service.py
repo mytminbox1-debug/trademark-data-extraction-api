@@ -1,0 +1,492 @@
+import os
+import re
+import time
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone, timedelta
+from typing import Optional, Tuple, List, Dict, Any
+import requests
+from imap_tools import MailBox, AND
+from sqlalchemy import select
+
+from app.config import (
+    BASE_URL,
+    COOKIES_FILE,
+    COOKIE_EXPIRE_SECONDS,
+    IMAP_TIMEOUT_SECONDS,
+    EMAIL,
+    APP_PASSWORD,
+    MOBILE,
+)
+from app.logger import scraper_logger
+from app.exceptions import (
+    TrademarkApiException,
+    AuthenticationFailedException,
+    PortalRateLimitException,
+)
+from app.services.captcha_crypto import solve_math_captcha
+
+_auth_lock = threading.Lock()
+_account_cooldowns: Dict[str, datetime] = {}
+_account_last_used: Dict[str, datetime] = {}
+
+
+def get_safe_tab_token(session: requests.Session) -> str:
+    """Safely extracts TabToken without throwing CookieConflictError."""
+    try:
+        token = next((c.value for c in session.cookies if c.name == "TabToken"), "")
+        if token:
+            return token
+    except Exception:
+        pass
+    return ""
+
+
+def get_all_auth_accounts() -> List[Dict[str, Any]]:
+    """
+    Retrieves list of active Gmail auth configurations from .env.
+    Supports multi-account setup (EMAIL_1, EMAIL_2, etc.).
+    """
+    accounts = []
+    seen_emails = set()
+    now = datetime.now(timezone.utc)
+
+    # Check .env configurations
+    env_pairs = [
+        (os.getenv("EMAIL", ""), os.getenv("APP_PASSWORD", ""), os.getenv("MOBILE", "")),
+        (os.getenv("EMAIL_1", ""), os.getenv("APP_PASSWORD_1", ""), os.getenv("MOBILE_1", "")),
+        (os.getenv("EMAIL_2", ""), os.getenv("APP_PASSWORD_2", ""), os.getenv("MOBILE_2", "")),
+        (os.getenv("EMAIL_3", ""), os.getenv("APP_PASSWORD_3", ""), os.getenv("MOBILE_3", "")),
+        (os.getenv("EMAIL_4", ""), os.getenv("APP_PASSWORD_4", ""), os.getenv("MOBILE_4", "")),
+        (os.getenv("EMAIL_5", ""), os.getenv("APP_PASSWORD_5", ""), os.getenv("MOBILE_5", "")),
+        (os.getenv("EMAIL_6", ""), os.getenv("APP_PASSWORD_6", ""), os.getenv("MOBILE_6", "")),
+    ]
+
+    for em, pw, mob in env_pairs:
+        clean_e = em.strip().lower()
+        if clean_e and pw.strip() and clean_e not in seen_emails:
+            seen_emails.add(clean_e)
+            cooldown_until = _account_cooldowns.get(clean_e)
+            cooldown_sec = 0
+            if cooldown_until:
+                diff = (cooldown_until - now).total_seconds()
+                if diff > 0:
+                    cooldown_sec = int(diff)
+
+            accounts.append({
+                "id": len(accounts) + 1,
+                "email": em.strip(),
+                "app_password": pw.strip(),
+                "mobile": mob.strip(),
+                "cooldown_remaining_sec": cooldown_sec,
+            })
+
+    return accounts
+
+
+def mark_account_cooldown(email: str, cooldown_seconds: int = 90):
+    """Sets an in-memory cooldown on a Gmail account."""
+    clean_e = email.strip().lower()
+    _account_cooldowns[clean_e] = datetime.now(timezone.utc) + timedelta(seconds=cooldown_seconds)
+    scraper_logger.info(f"Marked account '{email}' on cooldown for {cooldown_seconds}s.")
+
+
+def mark_account_used(email: str):
+    """Updates last_used timestamp for an account."""
+    clean_e = email.strip().lower()
+    _account_last_used[clean_e] = datetime.now(timezone.utc)
+
+
+def test_gmail_imap_connection(email: str, app_password: str) -> Tuple[bool, str]:
+    """Tests Gmail IMAP login credentials and returns status & message."""
+    clean_email = str(email).strip()
+    clean_pass = str(app_password).replace(" ", "").strip()
+    if not clean_email or "@" not in clean_email:
+        return False, "Invalid Gmail address format."
+    if not clean_pass:
+        return False, "Gmail App Password cannot be empty."
+
+    try:
+        with MailBox("imap.gmail.com").login(clean_email, clean_pass, "INBOX") as mailbox:
+            count = mailbox.folder.status("INBOX").get("MESSAGES", 0)
+            return True, f"Connection verified. Found {count} messages in INBOX for {clean_email}."
+    except Exception as e:
+        return False, f"IMAP connection failed: {str(e)}"
+
+
+def get_otp_from_gmail(
+    email: str,
+    app_password: str,
+    timeout: int = IMAP_TIMEOUT_SECONDS,
+    min_time: float = None,
+    stop_event: Optional[threading.Event] = None
+) -> str:
+    """
+    Fetches fresh OTP from Gmail inbox via IMAP protocol for the given credentials.
+    Supports early cancellation via stop_event if another parallel account won the race.
+    """
+    if min_time is None:
+        min_time = time.time()
+
+    clean_email = str(email).strip()
+    clean_pass = str(app_password).replace(" ", "").strip()
+
+    if not clean_email or not clean_pass:
+        scraper_logger.warning("No Gmail credentials provided for OTP extraction.")
+        return ""
+
+    start_time = time.time()
+    scraper_logger.info(f"Auto-fetching fresh OTP from Gmail inbox ({clean_email})...")
+
+    while time.time() - start_time < timeout:
+        if stop_event and stop_event.is_set():
+            scraper_logger.debug(f"Cancelling OTP wait for ({clean_email}) as another account completed first.")
+            return ""
+
+        elapsed = int(time.time() - start_time)
+        try:
+            with MailBox("imap.gmail.com").login(clean_email, clean_pass, "INBOX") as mailbox:
+                messages = mailbox.fetch(
+                    AND(to=clean_email),
+                    reverse=True,
+                    limit=5
+                )
+
+                for msg in messages:
+                    if msg.date:
+                        try:
+                            if msg.date.timestamp() < (min_time - 15):
+                                continue
+                        except Exception:
+                            pass
+
+                    body = msg.text or msg.html or ""
+                    full_text = f"{msg.subject} {body}"
+                    otp_match = re.search(r"\b\d{4,8}\b", full_text)
+
+                    if otp_match:
+                        otp_code = otp_match.group()
+                        scraper_logger.info(f"Fresh OTP Auto-Fetched from Gmail ({clean_email}): {otp_code}")
+                        return otp_code
+        except Exception as e:
+            scraper_logger.warning(f"Gmail IMAP probe error ({clean_email}): {e}")
+            break
+
+        time.sleep(1.5)
+
+    return ""
+
+
+def invalidate_cookies():
+    """Removes cached cookies.json to force fresh authentication."""
+    try:
+        if os.path.exists(COOKIES_FILE):
+            os.remove(COOKIES_FILE)
+            scraper_logger.info("Invalidated cached session cookies.")
+    except Exception as e:
+        scraper_logger.warning(f"Error removing cookies file: {e}")
+
+
+def is_cookie_valid() -> bool:
+    """Checks if cookies.json exists and is within the expiration window."""
+    if not os.path.exists(COOKIES_FILE):
+        return False
+    try:
+        with open(COOKIES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        saved_at = data.get("saved_at") or data.get("created_at") or 0
+        return (time.time() - saved_at) < COOKIE_EXPIRE_SECONDS
+    except Exception:
+        return False
+
+
+def _authenticate_single_account_worker(
+    account: dict,
+    stop_event: threading.Event,
+    req_timeout: tuple = (10, 35)
+) -> Optional[dict]:
+    """
+    Worker function executed in parallel for candidate accounts in the racing pair.
+    Returns session cookie dictionary if this account wins the race and verifies OTP first.
+    """
+    curr_email = account["email"]
+    curr_pass = account["app_password"]
+    curr_mobile = account.get("mobile", "")
+
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    }
+    candidate_session = requests.Session()
+
+    try:
+        if stop_event.is_set():
+            return None
+
+        scraper_logger.info(f"🚀 [Dual-Race Candidate] Starting authentication for: {curr_email}...")
+        candidate_session.get(BASE_URL, headers=headers, timeout=req_timeout)
+
+        if stop_event.is_set():
+            return None
+
+        # Step 1: Solve CAPTCHA
+        r_cap = candidate_session.get(f"{BASE_URL}/Otp/GetCaptcha", headers=headers, timeout=req_timeout)
+        captcha_data = r_cap.json()
+        captcha_q = captcha_data.get("question", "")
+        captcha_ans = solve_math_captcha(captcha_q)
+
+        has_mobile = bool(curr_mobile and len(curr_mobile) == 10)
+        has_email = bool(curr_email and "@" in curr_email)
+        identifier_email = curr_email if has_email else None
+        identifier_mobile = curr_mobile if (has_mobile and not has_email) else None
+
+        if stop_event.is_set():
+            return None
+
+        # Step 2: Trigger OTP
+        send_otp_time = time.time()
+        payload_send = {
+            "Email": identifier_email,
+            "Mobile": identifier_mobile,
+            "CaptchaAnswer": int(captcha_ans)
+        }
+
+        send_timed_out = False
+        res_send = {}
+        try:
+            r_send = candidate_session.post(
+                f"{BASE_URL}/Otp/SendOtp",
+                json=payload_send,
+                headers={'Content-Type': 'application/json', 'User-Agent': headers['User-Agent']},
+                timeout=req_timeout
+            )
+            res_send = r_send.json()
+        except requests.exceptions.Timeout:
+            send_timed_out = True
+        except Exception as ex_send:
+            scraper_logger.warning(f"Error during Send OTP for '{curr_email}': {ex_send}")
+
+        if not send_timed_out and not res_send.get("success"):
+            err_msg = res_send.get("message", "")
+            scraper_logger.warning(f"Send OTP rejected for '{curr_email}': {err_msg}")
+            sleep_sec = 45
+            m = re.search(r"(\d+)\s*sec", err_msg, re.IGNORECASE)
+            if m:
+                sleep_sec = int(m.group(1)) + 3
+            elif "already logged in" in err_msg.lower() or "previous logout" in err_msg.lower():
+                sleep_sec = 92
+            mark_account_cooldown(curr_email, sleep_sec)
+            return None
+
+        if stop_event.is_set():
+            return None
+
+        # Step 3: Fetch OTP from Gmail IMAP
+        otp = get_otp_from_gmail(
+            email=curr_email,
+            app_password=curr_pass,
+            timeout=IMAP_TIMEOUT_SECONDS,
+            min_time=send_otp_time,
+            stop_event=stop_event
+        )
+
+        if not otp or stop_event.is_set():
+            if not stop_event.is_set():
+                mark_account_cooldown(curr_email, 60)
+            return None
+
+        # Step 4: Verify OTP
+        payload_verify = {
+            "Email": identifier_email,
+            "Mobile": identifier_mobile,
+            "OtpCode": otp
+        }
+
+        verified = False
+        tab_token = ""
+
+        try:
+            r_verify = candidate_session.post(
+                f"{BASE_URL}/Otp/VerifyOtp",
+                json=payload_verify,
+                headers={'Content-Type': 'application/json', 'User-Agent': headers['User-Agent']},
+                timeout=req_timeout
+            )
+            res_verify = r_verify.json()
+            if res_verify.get("success"):
+                verified = True
+                tab_token = res_verify.get("tabToken", "")
+            else:
+                scraper_logger.warning(f"OTP verification failed for '{curr_email}': {res_verify.get('message')}")
+                mark_account_cooldown(curr_email, 45)
+                return None
+        except requests.exceptions.Timeout:
+            try:
+                r_probe = candidate_session.get(f"{BASE_URL}/TradeMarkApplication/ViewRegistered", headers=headers, timeout=(10, 20))
+                if r_probe.status_code == 200 and ("AntiforgeryToken" in r_probe.text or "TradeMarkApplication" in r_probe.url):
+                    verified = True
+                    tab_token = get_safe_tab_token(candidate_session)
+                else:
+                    mark_account_cooldown(curr_email, 60)
+                    return None
+            except Exception:
+                mark_account_cooldown(curr_email, 60)
+                return None
+
+        if verified:
+            # Winner takes all: Signal other thread to immediately cancel
+            stop_event.set()
+            scraper_logger.info(f"🏆 [Winner] Account '{curr_email}' won the Dual-Race! Authenticated first.")
+            mark_account_used(curr_email)
+            try:
+                from app.services.log_service import log_scraper_event
+                log_scraper_event(
+                    action="GMAIL_OTP_RACE_WINNER",
+                    status="SUCCESS",
+                    message=f"Account '{curr_email}' won the Dual-Race and authenticated session.",
+                    account_used=curr_email
+                )
+            except Exception:
+                pass
+
+            try:
+                candidate_session.get(f"{BASE_URL}/TradeMarkApplication/ViewRegistered", headers=headers, timeout=req_timeout)
+            except Exception:
+                pass
+
+            cookies_dict = candidate_session.cookies.get_dict()
+            if tab_token:
+                cookies_dict["TabToken"] = tab_token
+            elif not cookies_dict.get("TabToken"):
+                safe_tt = get_safe_tab_token(candidate_session)
+                if safe_tt:
+                    cookies_dict["TabToken"] = safe_tt
+
+            cookies_data = {
+                "cookies": cookies_dict,
+                "saved_at": time.time(),
+                "created_at": time.time(),
+                "email": curr_email,
+                "account_email": curr_email
+            }
+
+            temp_file = COOKIES_FILE.with_suffix(".tmp")
+            with open(temp_file, "w", encoding="utf-8") as fp:
+                json.dump(cookies_data, fp, ensure_ascii=False, indent=4)
+            os.replace(temp_file, COOKIES_FILE)
+
+            scraper_logger.info("Shared session cookies saved & broadcast to all waiting users!")
+            return cookies_dict
+
+    except Exception as ex:
+        scraper_logger.warning(f"Candidate worker error for {curr_email}: {ex}")
+        mark_account_cooldown(curr_email, 45)
+
+    return None
+
+
+def login(session: requests.Session, retry_count: int = 0, max_retries: int = 3) -> dict:
+    """
+    Dual-Racing Multi-Account Login Engine (Fastest OTP Wins).
+    Races top 2 ready accounts in parallel while keeping any additional accounts in reserve.
+    The first account that verifies OTP immediately writes cookies and broadcasts to all users.
+    """
+    try:
+        accounts = get_all_auth_accounts()
+        if not accounts:
+            raise AuthenticationFailedException("No active Gmail OTP accounts configured in database or .env!")
+
+        ready_accounts = [a for a in accounts if a["cooldown_remaining_sec"] == 0]
+
+        if not ready_accounts:
+            min_wait = min(a["cooldown_remaining_sec"] for a in accounts)
+            min_wait = max(min_wait, 3)
+            if retry_count >= max_retries:
+                raise PortalRateLimitException(f"All {len(accounts)} Gmail accounts in pool are in IP India cooldown. Max retries exhausted.")
+
+            scraper_logger.info(f"All accounts in cooldown. Waiting {min_wait}s before retry...")
+            time.sleep(min_wait)
+            return login(session, retry_count=retry_count + 1, max_retries=max_retries)
+
+        # Single account fallback
+        if len(ready_accounts) == 1:
+            stop_evt = threading.Event()
+            res = _authenticate_single_account_worker(ready_accounts[0], stop_evt)
+            if res:
+                return res
+            if retry_count < max_retries:
+                time.sleep(3)
+                return login(session, retry_count=retry_count + 1, max_retries=max_retries)
+            raise AuthenticationFailedException("Single account failed to authenticate.")
+
+        # Dual-Race Pair (Top 2 ready accounts race simultaneously, rest stay in reserve)
+        racing_accounts = ready_accounts[:2]
+        scraper_logger.info(f"🏎️ Launching Dual-Racing Auth with {len(racing_accounts)} Gmail account(s) simultaneously (Fastest OTP Wins)...")
+
+        stop_event = threading.Event()
+        winner_cookies = None
+
+        with ThreadPoolExecutor(max_workers=len(racing_accounts), thread_name_prefix="DualRace") as executor:
+            futures = {
+                executor.submit(_authenticate_single_account_worker, acc, stop_event): acc["email"]
+                for acc in racing_accounts
+            }
+
+            for future in as_completed(futures):
+                try:
+                    result = future.result()
+                    if result and not winner_cookies:
+                        winner_cookies = result
+                        break
+                except Exception as e:
+                    scraper_logger.warning(f"Racing worker exception: {e}")
+
+        if winner_cookies:
+            return winner_cookies
+
+        if retry_count < max_retries:
+            scraper_logger.info(f"Dual-race pair failed. Retrying pool (Attempt {retry_count + 1}/{max_retries})...")
+            time.sleep(3)
+            return login(session, retry_count=retry_count + 1, max_retries=max_retries)
+
+    except TrademarkApiException:
+        raise
+    except Exception as e:
+        scraper_logger.error(f"Login exception: {e}", exc_info=True)
+        raise AuthenticationFailedException(f"Session authentication failed: {str(e)}")
+
+    raise AuthenticationFailedException("All Gmail OTP accounts in racing pool failed to establish a session.")
+
+
+def load_or_refresh_cookies(
+    session: requests.Session,
+    headers: dict,
+    force_refresh: bool = False
+) -> requests.Session:
+    """
+    Loads cookies from cookies.json if valid; otherwise performs automatic dual-racing OTP login.
+    Thread-safe with double-check locking.
+    """
+    with _auth_lock:
+        if not force_refresh and is_cookie_valid():
+            try:
+                with open(COOKIES_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                cookie_map = data.get("cookies", {})
+                session.cookies.update(cookie_map)
+                tab_token = cookie_map.get("TabToken", "") or get_safe_tab_token(session)
+                if tab_token:
+                    headers["Tab-Token"] = tab_token
+                return session
+            except Exception as e:
+                scraper_logger.warning(f"Failed to load cached cookies: {e}")
+
+        # Perform dual-racing authentication
+        cookies = login(session)
+        if cookies:
+            session.cookies.update(cookies)
+            tab_token = cookies.get("TabToken", "") or get_safe_tab_token(session)
+            if tab_token:
+                headers["Tab-Token"] = tab_token
+
+        return session

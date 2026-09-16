@@ -1,0 +1,401 @@
+import os
+import re
+import html
+import time
+import random
+from typing import Optional, Dict, Any
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+from parsel import Selector
+
+from app.config import (
+    BASE_URL,
+    DELAY_BETWEEN_STEPS_MIN,
+    DELAY_BETWEEN_STEPS_MAX,
+    DELAY_REQUEST_JITTER_MIN,
+    DELAY_REQUEST_JITTER_MAX,
+    HTTP_MAX_RETRIES,
+    HTTP_CONNECT_TIMEOUT,
+    HTTP_READ_TIMEOUT,
+    USER_AGENT_POOL,
+)
+from app.services.captcha_crypto import solve_math_captcha, rsa_encrypt
+from app.services.auth_service import load_or_refresh_cookies
+from app.logger import scraper_logger
+from app.exceptions import (
+    ScraperPortalException,
+    RecordNotFoundException,
+    CaptchaSolveException,
+)
+
+
+class TrademarkScraper:
+    """
+    Production-grade scraper engine for IP India Trademark portal.
+    Features automated session auth, math CAPTCHA solving, RSA encryption,
+    modal popup field extraction, and auto-healing sessions.
+    """
+
+    def __init__(self, session: Optional[requests.Session] = None):
+        self.session = session or requests.Session()
+
+        # Resilient HTTP connection pool with automatic retries on connection reset / 502 / 503 / 504
+        retry_strategy = Retry(
+            total=HTTP_MAX_RETRIES,
+            backoff_factor=0.5,
+            status_forcelist=[429, 500, 502, 503, 504],
+            allowed_methods=["HEAD", "GET", "POST", "OPTIONS"]
+        )
+        adapter = HTTPAdapter(
+            pool_connections=25,
+            pool_maxsize=25,
+            max_retries=retry_strategy
+        )
+        self.session.mount('https://', adapter)
+        self.session.mount('http://', adapter)
+
+        self._search_mode_initialized = False
+        self.headers = {
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Connection': 'keep-alive',
+            'User-Agent': random.choice(USER_AGENT_POOL),
+        }
+
+    def _human_delay(self):
+        """Random jitter before each request to mimic natural human browsing."""
+        delay = random.uniform(DELAY_REQUEST_JITTER_MIN, DELAY_REQUEST_JITTER_MAX)
+        time.sleep(delay)
+
+    def _step_delay(self):
+        """Lightweight delay between operational steps."""
+        delay = random.uniform(DELAY_BETWEEN_STEPS_MIN, DELAY_BETWEEN_STEPS_MAX)
+        time.sleep(delay)
+
+    def _ensure_session(self, force_refresh: bool = False):
+        load_or_refresh_cookies(self.session, self.headers, force_refresh=force_refresh)
+
+    def select_search_mode(self, force: bool = False) -> bool:
+        """Sets National mode on the e-Register portal to enable searching."""
+        if self._search_mode_initialized and not force:
+            return True
+        try:
+            self._ensure_session()
+            self._human_delay()
+            res_ereg = self.session.get(
+                f"{BASE_URL}/TradeMarkApplication/eregister",
+                headers=self.headers,
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+            token_match = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res_ereg.text)
+            if token_match:
+                token = token_match.group(1)
+                self._step_delay()
+                self.session.post(
+                    f"{BASE_URL}/TradeMarkApplication/SearchMode",
+                    headers=self.headers,
+                    data={'SearchMode': 'National', 'AntiforgeryToken': token},
+                    timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+                )
+                self._search_mode_initialized = True
+                return True
+        except Exception as e:
+            scraper_logger.warning(f"Error initializing search mode (will retry on next call): {e}")
+        return False
+
+    def get_antiforgery_token(self) -> str:
+        self._ensure_session()
+        self._human_delay()
+        try:
+            res = self.session.get(
+                f"{BASE_URL}/TradeMarkApplication/ViewRegistered",
+                headers=self.headers,
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+            match = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res.text)
+            if match:
+                return match.group(1)
+            raise ScraperPortalException("AntiforgeryToken not found in ViewRegistered response.")
+        except Exception as e:
+            raise ScraperPortalException(f"Failed to obtain AntiforgeryToken: {str(e)}")
+
+    def solve_captcha(self) -> str:
+        """Fetches and solves math/word-based CAPTCHA with auto-retry."""
+        self._ensure_session()
+        for attempt in range(1, 4):
+            try:
+                self._human_delay()
+                res = self.session.get(
+                    f"{BASE_URL}/Captcha/GetCaptcha",
+                    headers=self.headers,
+                    timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+                )
+                captcha_raw = res.text.strip().replace('"', '')
+                if captcha_raw:
+                    solved = solve_math_captcha(captcha_raw)
+                    return solved
+            except Exception as ex:
+                scraper_logger.warning(f"CAPTCHA attempt {attempt}/3 failed: {ex}")
+                time.sleep(0.5)
+
+        raise CaptchaSolveException("Failed to solve CAPTCHA after 3 attempts.")
+
+    def get_public_key(self) -> str:
+        self._ensure_session()
+        self._human_delay()
+        try:
+            res = self.session.get(
+                f"{BASE_URL}/TradeMarkApplication/GetPublicKey",
+                headers=self.headers,
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+            data = res.json()
+            if "publicKey" in data:
+                return data["publicKey"]
+            raise ScraperPortalException("PublicKey missing in portal JSON response.")
+        except Exception as e:
+            raise ScraperPortalException(f"Failed to fetch RSA PublicKey: {str(e)}")
+
+    def validate_captcha(self, captcha_answer: str, public_key: str) -> bool:
+        self._ensure_session()
+        encrypted_captcha = rsa_encrypt(captcha_answer, public_key)
+        self._human_delay()
+        try:
+            res = self.session.post(
+                f"{BASE_URL}/TradeMarkApplication/ValidateCaptcha",
+                headers=self.headers,
+                data={'CaptchaAnswer': encrypted_captcha},
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+            data = res.json()
+            return data.get("success", True)
+        except Exception as e:
+            scraper_logger.warning(f"CAPTCHA validation network error (non-fatal): {e}")
+            return True
+
+    def store_application(self, app_no: str, public_key: str):
+        self._ensure_session()
+        encrypted_app_no = rsa_encrypt(str(app_no), public_key)
+        self._human_delay()
+        try:
+            self.session.post(
+                f"{BASE_URL}/TradeMarkApplication/StoreApplicationNumber",
+                headers=self.headers,
+                data={'ApplicationNumber': encrypted_app_no},
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+        except Exception as e:
+            scraper_logger.warning(f"StoreApplicationNumber network error: {e}")
+
+    def track_click(self):
+        self._human_delay()
+        try:
+            self.session.get(
+                f"{BASE_URL}/TradeMarkApplication/ClickTracker",
+                headers=self.headers,
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+        except Exception:
+            pass
+
+    def submit_form(self, token: str, captcha_answer: str, app_no: str) -> str:
+        self._ensure_session()
+        form_data = {
+            "ApplicationNumber": str(app_no),
+            "CaptchModel.CaptchaAnswer": captcha_answer,
+            "__Invariant": "CaptchModel.CaptchaAnswer",
+            "AntiforgeryToken": token
+        }
+        headers_form = self.headers.copy()
+        headers_form["Content-Type"] = "application/x-www-form-urlencoded"
+        self._human_delay()
+        try:
+            res = self.session.post(
+                f"{BASE_URL}/TradeMarkApplication/ViewRegistration",
+                headers=headers_form,
+                data=form_data,
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+            return res.text
+        except Exception as e:
+            raise ScraperPortalException(f"Search form submission failed for application #{app_no}: {str(e)}")
+
+    def _get_safe_tab_token(self) -> str:
+        token = next((c.value for c in self.session.cookies if c.name == "TabToken"), "")
+        if not token:
+            token = self.headers.get("Tab-Token", "")
+        return token
+
+    def extract_modal_details(self, res_html: str, antiforgery_token: str = "") -> dict:
+        """Extracts modal popup fields (goods & services, correspondence, attorney, etc.)."""
+        try:
+            doc_token_match = re.search(r"onclick=\"ViewAppDetails\('([^']+)'\)\"", res_html)
+            if not doc_token_match:
+                doc_token_match = re.search(r'onclick="ViewAppDetails\(\'([^\']+)\'\)"', res_html)
+            if not doc_token_match:
+                return {}
+
+            det_token = html.unescape(doc_token_match.group(1))
+            tab_token_val = self._get_safe_tab_token()
+
+            req_verif_token = antiforgery_token
+            m_rvt = re.search(r'name=["\'](?:__RequestVerificationToken|AntiforgeryToken)["\'][^>]*value=["\']([^"\']+)["\']', res_html)
+            if not m_rvt:
+                m_rvt = re.search(r'value=["\']([^"\']+)["\'][^>]*name=["\'](?:__RequestVerificationToken|AntiforgeryToken)["\']', res_html)
+            if m_rvt:
+                req_verif_token = m_rvt.group(1)
+
+            headers_form = {
+                'Accept': '*/*',
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                'Origin': 'https://tmrsearch.ipindia.gov.in',
+                'Tab-Token': tab_token_val,
+                'RequestVerificationToken': req_verif_token,
+                'User-Agent': self.headers['User-Agent'],
+                'X-Requested-With': 'XMLHttpRequest',
+            }
+
+            self._human_delay()
+            res = self.session.post(
+                f"{BASE_URL}/RegisteredTM/Details",
+                headers=headers_form,
+                data={'token': det_token},
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+            if res.status_code != 200 or not res.text.strip():
+                res = self.session.post(
+                    f"{BASE_URL}/RegisteredTM/ViewAppDetails",
+                    headers=headers_form,
+                    data={'token': det_token},
+                    timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+                )
+            if res.status_code != 200:
+                return {}
+
+            sel = Selector(res.text)
+            modal_data = {}
+
+            # Parse label-value table cells
+            label_xpath = '//table[contains(@class,"table")]//td[contains(@class,"label")]|//table[contains(@class,"table")]//td[contains(@style,"font-weight:bold")]|//table//td[contains(@style,"font-weight:bold")]|//table//td[contains(@style,"font-weight: bold")]'
+            for td in sel.xpath(label_xpath):
+                label_raw = td.xpath('string(.)').get("").strip()
+                label_clean = re.sub(r'[\r\n\t:]+', ' ', label_raw).strip()
+                if not label_clean:
+                    continue
+                val_td = td.xpath('following-sibling::td[1]')
+                if val_td:
+                    val_raw = val_td.xpath('string(.)').get("").strip()
+                    val_clean = re.sub(r'[\r\n\t]+', ' ', val_raw).strip()
+                    if label_clean and val_clean:
+                        modal_data[f"Modal {label_clean}"] = val_clean
+
+            if not modal_data:
+                for tr in sel.xpath('//table//tr'):
+                    tds = tr.xpath('.//td')
+                    if len(tds) >= 2:
+                        label_raw = tds[0].xpath('string(.)').get("").strip()
+                        label_clean = re.sub(r'[\r\n\t:]+', ' ', label_raw).strip()
+                        val_raw = tds[1].xpath('string(.)').get("").strip()
+                        val_clean = re.sub(r'[\r\n\t]+', ' ', val_raw).strip()
+                        if label_clean and val_clean and len(label_clean) < 60:
+                            modal_data[f"Modal {label_clean}"] = val_clean
+
+            return modal_data
+        except Exception as e:
+            scraper_logger.warning(f"Modal extraction failed: {e}")
+            return {}
+
+    def scrape_trademark(self, app_no: str, download_documents: bool = False) -> Dict[str, Any]:
+        """
+        Executes trademark scraping pipeline and returns clean record.
+        """
+        clean_app_no = str(app_no).strip()
+        self.headers['User-Agent'] = random.choice(USER_AGENT_POOL)
+        self._ensure_session()
+        self.select_search_mode()
+
+        self._step_delay()
+        token = self.get_antiforgery_token()
+
+        self._step_delay()
+        captcha = self.solve_captcha()
+        public_key = self.get_public_key()
+
+        self._step_delay()
+        self.validate_captcha(captcha, public_key)
+        self.store_application(clean_app_no, public_key)
+        self.track_click()
+
+        self._step_delay()
+        res_html = self.submit_form(token, captcha, clean_app_no)
+        sel = Selector(res_html)
+
+        # Check for "Record Not Found" or empty responses
+        if "no record found" in res_html.lower() or "record not found" in res_html.lower():
+            raise RecordNotFoundException(f"Trademark application #{clean_app_no} not found on IP India portal.")
+
+        # Parse main results table
+        main_row = sel.xpath('//div[@class="table-responsive"]//table[contains(@class,"nav-justified")]//tr[2]')
+        if not main_row:
+            main_row = sel.xpath('//table[contains(@class,"nav-justified") and contains(@class,"table-bordered")]//tr[2]')
+
+        def _td_text(n):
+            texts = main_row.xpath(f'.//td[{n}]//text()').getall() if main_row else []
+            return ' '.join(t.strip() for t in texts if t.strip())
+
+        app_no_extracted = main_row.xpath('.//td[1]//a/text()').get('').strip() if main_row else ''
+        if not app_no_extracted:
+            app_no_extracted = clean_app_no
+
+        filing_date      = _td_text(2)
+        class_no         = _td_text(3)
+        filing_mode      = _td_text(4)
+        tm_applied_for   = _td_text(5)
+        tm_type          = _td_text(6)
+        user_detail      = _td_text(7)
+        publication      = _td_text(8)
+        valid_upto       = _td_text(9)
+        proprietor_name  = _td_text(10)
+
+        # Status extraction with fallback chain
+        status_text = sel.xpath('//table[@class="nav-justified"]//tr[contains(., "Status:")]//span[contains(@style, "color:red")]/text()').get("").strip()
+        if not status_text:
+            status_text = sel.xpath('//table[@class="nav-justified"]//tr[contains(., "Status")]//span[contains(@style, "color:red")]/text()').get("").strip()
+        if not status_text:
+            status_text = sel.xpath('//span[contains(text(),"Status")]/following-sibling::span/text()').get("").strip()
+        if not status_text:
+            status_text = "Under Examination"
+
+        data = {
+            "Application Number": app_no_extracted,
+            "Applicant Name": proprietor_name,
+            "status": status_text,
+            "Filing Date": filing_date,
+            "Class": class_no,
+            "TM Applied For": tm_applied_for,
+            "TM Type": tm_type,
+            "Filing Mode": filing_mode,
+            "User Detail": user_detail,
+            "Publication Details": publication,
+            "Valid Upto": valid_upto,
+        }
+
+        # Extract Modal details
+        self._step_delay()
+        modal_details = self.extract_modal_details(res_html, token)
+        data.update(modal_details)
+
+        try:
+            from app.services.log_service import log_scraper_event
+            log_scraper_event(
+                action="SCRAPE_STATUS",
+                status="SUCCESS",
+                message=f"Extracted details for application #{clean_app_no} (Status: {status_text})",
+                application_number=clean_app_no,
+                details={"status": status_text, "applicant": proprietor_name}
+            )
+        except Exception:
+            pass
+
+        return data
