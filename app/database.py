@@ -82,14 +82,15 @@ def init_db() -> None:
             with engine.connect() as conn:
                 for tbl in ["api_hit_logs", "scraper_audit_logs", "system_error_logs"]:
                     try:
-                        conn.execute(select(1))  # ping
-                        conn.execute(select(func.now()))
-                        conn.execute(
-                            text(f'ALTER TABLE "{tbl}" ADD COLUMN IF NOT EXISTS request_id VARCHAR(64);')
-                        )
+                        conn.execute(text(f'ALTER TABLE "{tbl}" ADD COLUMN IF NOT EXISTS request_id VARCHAR(64);'))
                         conn.commit()
                     except Exception:
                         pass
+                try:
+                    conn.execute(text('ALTER TABLE "system_error_logs" ADD COLUMN IF NOT EXISTS status_code INTEGER DEFAULT 500;'))
+                    conn.commit()
+                except Exception:
+                    pass
 
         app_logger.info("Database schema initialized successfully (trademark_applications, api_hit_logs, scraper_audit_logs, system_error_logs).")
     except Exception as e:

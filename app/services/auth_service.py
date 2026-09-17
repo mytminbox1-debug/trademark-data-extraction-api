@@ -223,7 +223,7 @@ def _authenticate_single_account_worker(
         if stop_event.is_set():
             return None
 
-        scraper_logger.info(f"🚀 [Dual-Race Candidate] Starting authentication for: {curr_email}...")
+        scraper_logger.info(f"[Dual-Race Candidate] Starting authentication for: {curr_email}...")
         candidate_session.get(BASE_URL, headers=headers, timeout=req_timeout)
 
         if stop_event.is_set():
@@ -246,9 +246,18 @@ def _authenticate_single_account_worker(
         # Step 2: Trigger OTP
         send_otp_time = time.time()
         payload_send = {
-            "Email": identifier_email,
-            "Mobile": identifier_mobile,
+            "Email": identifier_email or "",
+            "Mobile": identifier_mobile or "",
             "CaptchaAnswer": int(captcha_ans)
+        }
+
+        headers_ajax = {
+            'User-Agent': headers['User-Agent'],
+            'Content-Type': 'application/json; charset=UTF-8',
+            'Accept': 'application/json, text/plain, */*',
+            'Origin': 'https://tmrsearch.ipindia.gov.in',
+            'Referer': f"{BASE_URL}/",
+            'X-Requested-With': 'XMLHttpRequest',
         }
 
         send_timed_out = False
@@ -257,10 +266,16 @@ def _authenticate_single_account_worker(
             r_send = candidate_session.post(
                 f"{BASE_URL}/Otp/SendOtp",
                 json=payload_send,
-                headers={'Content-Type': 'application/json', 'User-Agent': headers['User-Agent']},
-                timeout=req_timeout
+                headers=headers_ajax,
+                timeout=req_timeout,
+                allow_redirects=False
             )
-            res_send = r_send.json()
+            if r_send.status_code == 200:
+                res_send = r_send.json()
+            elif r_send.status_code == 302:
+                scraper_logger.warning(f"Send OTP redirected (302) for '{curr_email}'. Server rejected request structure.")
+            else:
+                scraper_logger.warning(f"Send OTP returned HTTP {r_send.status_code} for '{curr_email}': {r_send.text[:150]}")
         except requests.exceptions.Timeout:
             send_timed_out = True
         except Exception as ex_send:
@@ -270,11 +285,15 @@ def _authenticate_single_account_worker(
             err_msg = res_send.get("message", "")
             scraper_logger.warning(f"Send OTP rejected for '{curr_email}': {err_msg}")
             sleep_sec = 45
-            m = re.search(r"(\d+)\s*sec", err_msg, re.IGNORECASE)
-            if m:
-                sleep_sec = int(m.group(1)) + 3
-            elif "already logged in" in err_msg.lower() or "previous logout" in err_msg.lower():
-                sleep_sec = 92
+            if "daily login limit" in err_msg.lower() or "exhausted" in err_msg.lower():
+                sleep_sec = 43200  # 12 hours cooldown for exhausted daily limit
+                scraper_logger.warning(f"Account '{curr_email}' has exhausted its daily IP India login limit. Cooldown set for 12 hours.")
+            else:
+                m = re.search(r"(\d+)\s*sec", err_msg, re.IGNORECASE)
+                if m:
+                    sleep_sec = int(m.group(1)) + 3
+                elif "already logged in" in err_msg.lower() or "previous logout" in err_msg.lower():
+                    sleep_sec = 92
             mark_account_cooldown(curr_email, sleep_sec)
             return None
 
@@ -297,9 +316,9 @@ def _authenticate_single_account_worker(
 
         # Step 4: Verify OTP
         payload_verify = {
-            "Email": identifier_email,
-            "Mobile": identifier_mobile,
-            "OtpCode": otp
+            "Email": identifier_email or "",
+            "Mobile": identifier_mobile or "",
+            "OtpCode": str(otp).strip()
         }
 
         verified = False
@@ -309,15 +328,21 @@ def _authenticate_single_account_worker(
             r_verify = candidate_session.post(
                 f"{BASE_URL}/Otp/VerifyOtp",
                 json=payload_verify,
-                headers={'Content-Type': 'application/json', 'User-Agent': headers['User-Agent']},
-                timeout=req_timeout
+                headers=headers_ajax,
+                timeout=req_timeout,
+                allow_redirects=False
             )
-            res_verify = r_verify.json()
-            if res_verify.get("success"):
-                verified = True
-                tab_token = res_verify.get("tabToken", "")
+            if r_verify.status_code == 200:
+                res_verify = r_verify.json()
+                if res_verify.get("success"):
+                    verified = True
+                    tab_token = res_verify.get("tabToken", "")
+                else:
+                    scraper_logger.warning(f"OTP verification failed for '{curr_email}': {res_verify.get('message')}")
+                    mark_account_cooldown(curr_email, 45)
+                    return None
             else:
-                scraper_logger.warning(f"OTP verification failed for '{curr_email}': {res_verify.get('message')}")
+                scraper_logger.warning(f"Verify OTP returned HTTP {r_verify.status_code} for '{curr_email}'")
                 mark_account_cooldown(curr_email, 45)
                 return None
         except requests.exceptions.Timeout:
@@ -336,7 +361,7 @@ def _authenticate_single_account_worker(
         if verified:
             # Winner takes all: Signal other thread to immediately cancel
             stop_event.set()
-            scraper_logger.info(f"🏆 [Winner] Account '{curr_email}' won the Dual-Race! Authenticated first.")
+            scraper_logger.info(f"[Winner] Account '{curr_email}' won the Dual-Race! Authenticated first.")
             mark_account_used(curr_email)
             try:
                 from app.services.log_service import log_scraper_event
@@ -385,7 +410,7 @@ def _authenticate_single_account_worker(
     return None
 
 
-def login(session: requests.Session, retry_count: int = 0, max_retries: int = 3) -> dict:
+def login(session: requests.Session, retry_count: int = 0, max_retries: int = 5) -> dict:
     """
     Dual-Racing Multi-Account Login Engine (Fastest OTP Wins).
     Races top 2 ready accounts in parallel while keeping any additional accounts in reserve.
@@ -402,10 +427,10 @@ def login(session: requests.Session, retry_count: int = 0, max_retries: int = 3)
             min_wait = min(a["cooldown_remaining_sec"] for a in accounts)
             min_wait = max(min_wait, 3)
             if retry_count >= max_retries:
-                raise PortalRateLimitException(f"All {len(accounts)} Gmail accounts in pool are in IP India cooldown. Max retries exhausted.")
+                raise PortalRateLimitException(f"All {len(accounts)} Gmail accounts in pool are in IP India cooldown ({min_wait}s remaining).")
 
-            scraper_logger.info(f"All accounts in cooldown. Waiting {min_wait}s before retry...")
-            time.sleep(min_wait)
+            scraper_logger.info(f"All accounts in cooldown. Waiting {min_wait + 2}s for cooldown to expire...")
+            time.sleep(min_wait + 2)
             return login(session, retry_count=retry_count + 1, max_retries=max_retries)
 
         # Single account fallback
@@ -421,7 +446,7 @@ def login(session: requests.Session, retry_count: int = 0, max_retries: int = 3)
 
         # Dual-Race Pair (Top 2 ready accounts race simultaneously, rest stay in reserve)
         racing_accounts = ready_accounts[:2]
-        scraper_logger.info(f"🏎️ Launching Dual-Racing Auth with {len(racing_accounts)} Gmail account(s) simultaneously (Fastest OTP Wins)...")
+        scraper_logger.info(f"Launching Dual-Racing Auth with {len(racing_accounts)} Gmail account(s) simultaneously (Fastest OTP Wins)...")
 
         stop_event = threading.Event()
         winner_cookies = None

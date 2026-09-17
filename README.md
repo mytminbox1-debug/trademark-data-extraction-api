@@ -4,7 +4,7 @@ Enterprise-grade, highly resilient REST API service for querying live trademark 
 
 ---
 
-## 🚀 Key Features
+## Key Features
 
 1. **Daily Application Live Status Sync API**:
    - `POST /api/v1/status/{application_number}/sync`: Queries the official IP India portal live and syncs the status to the master database.
@@ -27,7 +27,7 @@ Enterprise-grade, highly resilient REST API service for querying live trademark 
 
 ---
 
-## 🛠️ Tech Stack & Prerequisites
+## Tech Stack & Prerequisites
 
 - **Python 3.10+**
 - **FastAPI** + **Uvicorn**
@@ -36,7 +36,7 @@ Enterprise-grade, highly resilient REST API service for querying live trademark 
 
 ---
 
-## 📦 Installation & Setup
+## Installation & Setup
 
 1. **Clone the repository:**
    ```bash
@@ -78,7 +78,7 @@ Enterprise-grade, highly resilient REST API service for querying live trademark 
 
 ---
 
-## 📡 API Endpoints
+## API Endpoints
 
 ### 1. Fetch Live Status & Sync
 - **Endpoint**: `POST /api/v1/status/{application_number}/sync`
@@ -131,5 +131,5 @@ Enterprise-grade, highly resilient REST API service for querying live trademark 
 
 ---
 
-## 📄 License
+## License
 MIT License.

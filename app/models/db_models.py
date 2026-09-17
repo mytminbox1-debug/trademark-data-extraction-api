@@ -85,7 +85,8 @@ class SystemErrorLog(Base):
     __tablename__ = "system_error_logs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    request_id: Mapped[Optional[str]] = mapped_column(String(64), index=True)  # Correlation ID
+    request_id: Mapped[Optional[str]] = mapped_column(String(64), index=True)  # Correlation ID linking with api_hit_logs
+    status_code: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, default=500, index=True)  # HTTP Status Code
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
     error_type: Mapped[str] = mapped_column(String(128), index=True)
     error_message: Mapped[str] = mapped_column(Text)

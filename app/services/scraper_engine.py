@@ -76,96 +76,102 @@ class TrademarkScraper:
     def _ensure_session(self, force_refresh: bool = False):
         load_or_refresh_cookies(self.session, self.headers, force_refresh=force_refresh)
 
-    def select_search_mode(self, force: bool = False) -> bool:
-        """Sets National mode on the e-Register portal to enable searching."""
-        if self._search_mode_initialized and not force:
-            return True
-        try:
-            self._ensure_session()
-            self._human_delay()
-            res_ereg = self.session.get(
-                f"{BASE_URL}/TradeMarkApplication/eregister",
-                headers=self.headers,
-                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
-            )
-            token_match = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res_ereg.text)
-            if token_match:
-                token = token_match.group(1)
-                self._step_delay()
-                self.session.post(
-                    f"{BASE_URL}/TradeMarkApplication/SearchMode",
+    def select_search_mode(self, force: bool = False) -> str:
+        """Sets National mode on the e-Register portal and returns the active AntiforgeryToken with retry."""
+        for attempt in range(1, 4):
+            try:
+                self._ensure_session(force_refresh=(force and attempt == 1))
+                self._human_delay()
+                res_ereg = self.session.get(
+                    f"{BASE_URL}/TradeMarkApplication/eregister",
                     headers=self.headers,
-                    data={'SearchMode': 'National', 'AntiforgeryToken': token},
                     timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
                 )
-                self._search_mode_initialized = True
-                return True
-        except Exception as e:
-            scraper_logger.warning(f"Error initializing search mode (will retry on next call): {e}")
-        return False
+                token_match = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res_ereg.text)
+                if token_match:
+                    token = token_match.group(1)
+                    self._step_delay()
+                    res_form = self.session.post(
+                        f"{BASE_URL}/TradeMarkApplication/ViewRegisterForm",
+                        headers=self.headers,
+                        data={'Location': 'National', 'AntiforgeryToken': token},
+                        timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+                    )
+                    m2 = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res_form.text)
+                    if m2:
+                        return m2.group(1)
+                    return token
+            except Exception as e:
+                scraper_logger.warning(f"Error initializing National search mode (attempt {attempt}/3): {e}")
+                time.sleep(0.5 * attempt)
+        return ""
 
     def get_antiforgery_token(self) -> str:
-        self._ensure_session()
-        self._human_delay()
-        try:
-            res = self.session.get(
-                f"{BASE_URL}/TradeMarkApplication/ViewRegistered",
-                headers=self.headers,
-                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
-            )
-            match = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res.text)
-            if match:
-                return match.group(1)
-            raise ScraperPortalException("AntiforgeryToken not found in ViewRegistered response.")
-        except Exception as e:
-            raise ScraperPortalException(f"Failed to obtain AntiforgeryToken: {str(e)}")
+        """Fetches active AntiforgeryToken with auto-healing re-auth."""
+        token = self.select_search_mode()
+        if token:
+            return token
+
+        # If token missing or session expired on portal, force fresh authentication and retry
+        scraper_logger.warning("Session token missing on portal. Auto-healing session with fresh authentication...")
+        self._ensure_session(force_refresh=True)
+        token = self.select_search_mode(force=True)
+        if token:
+            return token
+
+        raise ScraperPortalException("Failed to obtain AntiforgeryToken from IP India portal.")
 
     def solve_captcha(self) -> str:
         """Fetches and solves math/word-based CAPTCHA with auto-retry."""
         self._ensure_session()
-        for attempt in range(1, 4):
+        for attempt in range(1, 5):
             try:
                 self._human_delay()
                 res = self.session.get(
-                    f"{BASE_URL}/Captcha/GetCaptcha",
+                    f"{BASE_URL}/TradeMarkApplication/GetCaptcha",
                     headers=self.headers,
                     timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
                 )
-                captcha_raw = res.text.strip().replace('"', '')
-                if captcha_raw:
-                    solved = solve_math_captcha(captcha_raw)
-                    return solved
+                if res.status_code == 200:
+                    question = res.json().get("question", "")
+                    if question:
+                        solved = solve_math_captcha(question)
+                        return solved
             except Exception as ex:
-                scraper_logger.warning(f"CAPTCHA attempt {attempt}/3 failed: {ex}")
+                scraper_logger.warning(f"CAPTCHA attempt {attempt}/4 failed: {ex}")
                 time.sleep(0.5)
 
-        raise CaptchaSolveException("Failed to solve CAPTCHA after 3 attempts.")
+        raise CaptchaSolveException("Failed to solve CAPTCHA after 4 attempts.")
 
     def get_public_key(self) -> str:
+        if hasattr(self, "_cached_public_key") and self._cached_public_key:
+            return self._cached_public_key
         self._ensure_session()
         self._human_delay()
         try:
             res = self.session.get(
-                f"{BASE_URL}/TradeMarkApplication/GetPublicKey",
+                f"{BASE_URL}/Crypto/GetPublicKey",
                 headers=self.headers,
                 timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
             )
-            data = res.json()
-            if "publicKey" in data:
-                return data["publicKey"]
-            raise ScraperPortalException("PublicKey missing in portal JSON response.")
+            key = res.text.strip()
+            if key:
+                self._cached_public_key = key
+                return key
+            raise ScraperPortalException("PublicKey missing in portal response.")
         except Exception as e:
             raise ScraperPortalException(f"Failed to fetch RSA PublicKey: {str(e)}")
 
     def validate_captcha(self, captcha_answer: str, public_key: str) -> bool:
         self._ensure_session()
         encrypted_captcha = rsa_encrypt(captcha_answer, public_key)
+        payload = {"encryptedData": encrypted_captcha}
         self._human_delay()
         try:
             res = self.session.post(
-                f"{BASE_URL}/TradeMarkApplication/ValidateCaptcha",
+                f"{BASE_URL}/TradeMarkApplication/ValidateCaptchaAjax",
                 headers=self.headers,
-                data={'CaptchaAnswer': encrypted_captcha},
+                json=payload,
                 timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
             )
             data = res.json()
@@ -177,23 +183,25 @@ class TrademarkScraper:
     def store_application(self, app_no: str, public_key: str):
         self._ensure_session()
         encrypted_app_no = rsa_encrypt(str(app_no), public_key)
+        payload = {"encryptedData": encrypted_app_no}
         self._human_delay()
         try:
             self.session.post(
-                f"{BASE_URL}/TradeMarkApplication/StoreApplicationNumber",
+                f"{BASE_URL}/TradeMarkApplication/StoreSessionDataEncrypted",
                 headers=self.headers,
-                data={'ApplicationNumber': encrypted_app_no},
+                json=payload,
                 timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
             )
         except Exception as e:
-            scraper_logger.warning(f"StoreApplicationNumber network error: {e}")
+            scraper_logger.warning(f"StoreSessionDataEncrypted network error: {e}")
 
     def track_click(self):
         self._human_delay()
         try:
-            self.session.get(
-                f"{BASE_URL}/TradeMarkApplication/ClickTracker",
+            self.session.post(
+                f"{BASE_URL}/Home/TrackClick",
                 headers=self.headers,
+                json={},
                 timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
             )
         except Exception:
@@ -306,11 +314,8 @@ class TrademarkScraper:
             scraper_logger.warning(f"Modal extraction failed: {e}")
             return {}
 
-    def scrape_trademark(self, app_no: str, download_documents: bool = False) -> Dict[str, Any]:
-        """
-        Executes trademark scraping pipeline and returns clean record.
-        """
-        clean_app_no = str(app_no).strip()
+    def _scrape_pipeline(self, clean_app_no: str, download_documents: bool = False) -> Dict[str, Any]:
+        """Core execution pipeline for a single trademark extraction attempt."""
         self.headers['User-Agent'] = random.choice(USER_AGENT_POOL)
         self._ensure_session()
         self.select_search_mode()
@@ -331,7 +336,7 @@ class TrademarkScraper:
         res_html = self.submit_form(token, captcha, clean_app_no)
         sel = Selector(res_html)
 
-        # Check for "Record Not Found" or empty responses
+        # Check for "Record Not Found"
         if "no record found" in res_html.lower() or "record not found" in res_html.lower():
             raise RecordNotFoundException(f"Trademark application #{clean_app_no} not found on IP India portal.")
 
@@ -339,6 +344,10 @@ class TrademarkScraper:
         main_row = sel.xpath('//div[@class="table-responsive"]//table[contains(@class,"nav-justified")]//tr[2]')
         if not main_row:
             main_row = sel.xpath('//table[contains(@class,"nav-justified") and contains(@class,"table-bordered")]//tr[2]')
+
+        if not main_row:
+            # If main row missing and not "record not found", session was invalidated by portal
+            raise ScraperPortalException("Portal returned invalid or expired session response. Auto-retry required.")
 
         def _td_text(n):
             texts = main_row.xpath(f'.//td[{n}]//text()').getall() if main_row else []
@@ -399,3 +408,42 @@ class TrademarkScraper:
             pass
 
         return data
+
+    def scrape_trademark(self, app_no: str, download_documents: bool = False, max_retries: int = 3) -> Dict[str, Any]:
+        """
+        Executes trademark scraping pipeline with automated self-healing retry loop.
+        Catches any transient portal drops or captcha hiccups, refreshes auth session, and retries.
+        """
+        clean_app_no = str(app_no).strip()
+        last_exception = None
+
+        for attempt in range(1, max_retries + 1):
+            try:
+                return self._scrape_pipeline(clean_app_no, download_documents=download_documents)
+            except RecordNotFoundException:
+                # Legitimate 404 - no need to retry
+                raise
+            except Exception as ex:
+                last_exception = ex
+                scraper_logger.warning(
+                    f"[Scraper Retry] Application #{clean_app_no} attempt {attempt}/{max_retries} failed "
+                    f"({type(ex).__name__}: {ex}). Retrying..."
+                )
+                if attempt < max_retries:
+                    # Only re-authenticate if session cookie is actually expired or on the final retry attempt
+                    from app.services.auth_service import is_cookie_valid, invalidate_cookies
+                    if not is_cookie_valid() or attempt == max_retries - 1:
+                        try:
+                            invalidate_cookies()
+                            self._ensure_session(force_refresh=True)
+                        except Exception as auth_err:
+                            scraper_logger.warning(f"Re-auth attempt failed: {auth_err}")
+                    else:
+                        # Reuse existing session
+                        self._ensure_session(force_refresh=False)
+                    time.sleep(1.0 * attempt)
+
+        if isinstance(last_exception, (ScraperPortalException, CaptchaSolveException)):
+            raise last_exception
+        raise ScraperPortalException(f"Scraping failed for #{clean_app_no} after {max_retries} attempts: {str(last_exception)}")
+

@@ -49,7 +49,12 @@ app.add_middleware(
 
 
 import uuid
-from app.services.log_service import log_api_hit, log_system_error, extract_app_no_from_path
+from app.services.log_service import (
+    log_api_hit,
+    log_system_error,
+    extract_app_no_from_path,
+    set_request_context,
+)
 
 # Request Timing & Diagnostic Middleware
 @app.middleware("http")
@@ -61,6 +66,9 @@ async def add_process_time_header(request: Request, call_next):
     path = request.url.path
     user_agent = request.headers.get("user-agent", "")
     request.state.request_id = request_id
+
+    app_no = extract_app_no_from_path(path)
+    set_request_context(request_id=request_id, application_number=app_no)
 
     try:
         response = await call_next(request)
@@ -81,6 +89,7 @@ async def add_process_time_header(request: Request, call_next):
                 client_ip=client_ip,
                 latency_ms=latency_ms,
                 request_id=request_id,
+                application_number=app_no,
                 user_agent=user_agent
             )
         return response
@@ -96,8 +105,9 @@ async def add_process_time_header(request: Request, call_next):
             error_type=type(e).__name__,
             error_message=str(e),
             request_id=request_id,
+            status_code=500,
             endpoint=f"{method} {path}",
-            application_number=extract_app_no_from_path(path),
+            application_number=app_no,
             context_data={"client_ip": client_ip, "latency_ms": latency_ms}
         )
         return JSONResponse(
@@ -119,13 +129,17 @@ async def add_process_time_header(request: Request, call_next):
 @app.exception_handler(TrademarkApiException)
 async def trademark_exception_handler(request: Request, exc: TrademarkApiException):
     """Handles domain-specific application exceptions."""
+    req_id = getattr(request.state, "request_id", None)
+    app_no = extract_app_no_from_path(request.url.path)
     app_logger.warning(f"Handled [{exc.error_code}] on {request.method} {request.url.path}: {exc.message}")
     log_system_error(
         error_type=exc.error_code,
         error_message=exc.message,
+        request_id=req_id,
+        status_code=exc.status_code,
         endpoint=f"{request.method} {request.url.path}",
-        application_number=extract_app_no_from_path(request.url.path),
-        context_data={"details": exc.details, "status_code": exc.status_code}
+        application_number=app_no,
+        context_data={"details": exc.details}
     )
     return JSONResponse(
         status_code=exc.status_code,
@@ -133,6 +147,7 @@ async def trademark_exception_handler(request: Request, exc: TrademarkApiExcepti
             "success": False,
             "error_code": exc.error_code,
             "message": exc.message,
+            "request_id": req_id,
             "details": exc.details,
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
@@ -142,13 +157,24 @@ async def trademark_exception_handler(request: Request, exc: TrademarkApiExcepti
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     """Handles Pydantic request validation errors."""
+    req_id = getattr(request.state, "request_id", None)
     app_logger.warning(f"Validation error on {request.method} {request.url.path}: {exc.errors()}")
+    log_system_error(
+        error_type="VALIDATION_ERROR",
+        error_message="Invalid request parameters or payload format.",
+        request_id=req_id,
+        status_code=422,
+        endpoint=f"{request.method} {request.url.path}",
+        application_number=extract_app_no_from_path(request.url.path),
+        context_data={"validation_errors": exc.errors()}
+    )
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={
             "success": False,
             "error_code": "VALIDATION_ERROR",
             "message": "Invalid request parameters or payload format.",
+            "request_id": req_id,
             "details": exc.errors(),
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
@@ -158,12 +184,23 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
     """Handles standard HTTP exceptions (404, 405, etc.)."""
+    req_id = getattr(request.state, "request_id", None)
+    if exc.status_code >= 400 and exc.status_code != 404:
+        log_system_error(
+            error_type=f"HTTP_{exc.status_code}",
+            error_message=str(exc.detail),
+            request_id=req_id,
+            status_code=exc.status_code,
+            endpoint=f"{request.method} {request.url.path}",
+            application_number=extract_app_no_from_path(request.url.path)
+        )
     return JSONResponse(
         status_code=exc.status_code,
         content={
             "success": False,
             "error_code": f"HTTP_{exc.status_code}",
             "message": exc.detail,
+            "request_id": req_id,
             "details": {},
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
@@ -173,10 +210,13 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 @app.exception_handler(Exception)
 async def generic_exception_handler(request: Request, exc: Exception):
     """Catches any unexpected unhandled exception."""
+    req_id = getattr(request.state, "request_id", None)
     app_logger.critical(f"Unhandled Exception on {request.method} {request.url.path}: {exc}", exc_info=True)
     log_system_error(
         error_type=type(exc).__name__,
         error_message=str(exc),
+        request_id=req_id,
+        status_code=500,
         endpoint=f"{request.method} {request.url.path}",
         application_number=extract_app_no_from_path(request.url.path)
     )
@@ -186,6 +226,7 @@ async def generic_exception_handler(request: Request, exc: Exception):
             "success": False,
             "error_code": "INTERNAL_SERVER_ERROR",
             "message": "An internal server error occurred. Our engineers have been notified.",
+            "request_id": req_id,
             "details": {},
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
