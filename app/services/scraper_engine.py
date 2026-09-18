@@ -318,9 +318,7 @@ class TrademarkScraper:
         """Core execution pipeline for a single trademark extraction attempt."""
         self.headers['User-Agent'] = random.choice(USER_AGENT_POOL)
         self._ensure_session()
-        self.select_search_mode()
 
-        self._step_delay()
         token = self.get_antiforgery_token()
 
         self._step_delay()
