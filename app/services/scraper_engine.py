@@ -4,6 +4,7 @@ import html
 import time
 import random
 from typing import Optional, Dict, Any
+from concurrent.futures import ThreadPoolExecutor
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -327,8 +328,11 @@ class TrademarkScraper:
         public_key = self.get_public_key()
 
         self._step_delay()
-        self.validate_captcha(captcha, public_key)
-        self.store_application(clean_app_no, public_key)
+        with ThreadPoolExecutor(max_workers=2) as tpe:
+            f1 = tpe.submit(self.validate_captcha, captcha, public_key)
+            f2 = tpe.submit(self.store_application, clean_app_no, public_key)
+            f1.result()
+            f2.result()
 
         self._step_delay()
         res_html = self.submit_form(token, captcha, clean_app_no)
