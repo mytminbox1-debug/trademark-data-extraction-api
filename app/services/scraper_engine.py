@@ -106,10 +106,18 @@ class TrademarkScraper:
                 time.sleep(0.5 * attempt)
         return ""
 
-    def get_antiforgery_token(self) -> str:
-        """Fetches active AntiforgeryToken with auto-healing re-auth."""
-        token = self.select_search_mode()
+_global_cached_token: Optional[str] = None
+
+
+    def get_antiforgery_token(self, force: bool = False) -> str:
+        """Fetches active AntiforgeryToken with auto-healing re-auth and global session caching."""
+        global _global_cached_token
+        if not force and _global_cached_token:
+            return _global_cached_token
+
+        token = self.select_search_mode(force=force)
         if token:
+            _global_cached_token = token
             return token
 
         # If token missing or session expired on portal, force fresh authentication and retry
@@ -117,6 +125,7 @@ class TrademarkScraper:
         self._ensure_session(force_refresh=True)
         token = self.select_search_mode(force=True)
         if token:
+            _global_cached_token = token
             return token
 
         raise ScraperPortalException("Failed to obtain AntiforgeryToken from IP India portal.")
@@ -200,16 +209,7 @@ _global_cached_public_key: Optional[str] = None
             scraper_logger.warning(f"StoreSessionDataEncrypted network error: {e}")
 
     def track_click(self):
-        self._human_delay()
-        try:
-            self.session.post(
-                f"{BASE_URL}/Home/TrackClick",
-                headers=self.headers,
-                json={},
-                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
-            )
-        except Exception:
-            pass
+        pass
 
     def submit_form(self, token: str, captcha_answer: str, app_no: str) -> str:
         self._ensure_session()
@@ -273,14 +273,14 @@ _global_cached_public_key: Optional[str] = None
                 f"{BASE_URL}/RegisteredTM/Details",
                 headers=headers_form,
                 data={'token': det_token},
-                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+                timeout=(HTTP_CONNECT_TIMEOUT, 15)
             )
             if res.status_code != 200 or not res.text.strip():
                 res = self.session.post(
                     f"{BASE_URL}/RegisteredTM/ViewAppDetails",
                     headers=headers_form,
                     data={'token': det_token},
-                    timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+                    timeout=(HTTP_CONNECT_TIMEOUT, 15)
                 )
             if res.status_code != 200:
                 return {}
@@ -332,7 +332,6 @@ _global_cached_public_key: Optional[str] = None
         self._step_delay()
         self.validate_captcha(captcha, public_key)
         self.store_application(clean_app_no, public_key)
-        self.track_click()
 
         self._step_delay()
         res_html = self.submit_form(token, captcha, clean_app_no)
