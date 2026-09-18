@@ -451,7 +451,8 @@ def login(session: requests.Session, retry_count: int = 0, max_retries: int = 5)
         stop_event = threading.Event()
         winner_cookies = None
 
-        with ThreadPoolExecutor(max_workers=len(racing_accounts), thread_name_prefix="DualRace") as executor:
+        executor = ThreadPoolExecutor(max_workers=len(racing_accounts), thread_name_prefix="DualRace")
+        try:
             futures = {
                 executor.submit(_authenticate_single_account_worker, acc, stop_event): acc["email"]
                 for acc in racing_accounts
@@ -462,9 +463,12 @@ def login(session: requests.Session, retry_count: int = 0, max_retries: int = 5)
                     result = future.result()
                     if result and not winner_cookies:
                         winner_cookies = result
+                        stop_event.set()
                         break
                 except Exception as e:
                     scraper_logger.warning(f"Racing worker exception: {e}")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
         if winner_cookies:
             return winner_cookies

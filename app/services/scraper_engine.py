@@ -143,9 +143,13 @@ class TrademarkScraper:
 
         raise CaptchaSolveException("Failed to solve CAPTCHA after 4 attempts.")
 
+_global_cached_public_key: Optional[str] = None
+
+
     def get_public_key(self) -> str:
-        if hasattr(self, "_cached_public_key") and self._cached_public_key:
-            return self._cached_public_key
+        global _global_cached_public_key
+        if _global_cached_public_key:
+            return _global_cached_public_key
         self._ensure_session()
         self._human_delay()
         try:
@@ -156,7 +160,7 @@ class TrademarkScraper:
             )
             key = res.text.strip()
             if key:
-                self._cached_public_key = key
+                _global_cached_public_key = key
                 return key
             raise ScraperPortalException("PublicKey missing in portal response.")
         except Exception as e:
