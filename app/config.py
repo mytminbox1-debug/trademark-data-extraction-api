@@ -8,10 +8,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(dotenv_path=PROJECT_ROOT / ".env")
 
 # Base URLs & Endpoints
-BASE_URL = os.getenv("URL", "https://tmrsearch.ipindia.gov.in/estatus").rstrip("/")
+BASE_URL = os.getenv("URL", "https://tmrsearch.ipindia.gov.in/estatus").strip("\"' \t\r\n").rstrip("/")
 
 # Database Configuration
-_raw_db_url = os.getenv("DATABASE_URL", "").strip()
+_raw_db_url = os.getenv("DATABASE_URL", "").strip("\"' \t\r\n")
 if _raw_db_url:
     if _raw_db_url.startswith("postgres://"):
         _raw_db_url = _raw_db_url.replace("postgres://", "postgresql+psycopg://", 1)
@@ -24,15 +24,15 @@ else:
     DATABASE_URL = _raw_db_url
 
 # Database Pool Settings
-DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "20"))
-DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "10"))
-DB_POOL_RECYCLE = int(os.getenv("DB_POOL_RECYCLE", "1800"))  # 30 mins
-DB_POOL_TIMEOUT = int(os.getenv("DB_POOL_TIMEOUT", "30"))
+DB_POOL_SIZE = int(str(os.getenv("DB_POOL_SIZE", "20")).strip("\"' \t\r\n"))
+DB_MAX_OVERFLOW = int(str(os.getenv("DB_MAX_OVERFLOW", "10")).strip("\"' \t\r\n"))
+DB_POOL_RECYCLE = int(str(os.getenv("DB_POOL_RECYCLE", "1800")).strip("\"' \t\r\n"))  # 30 mins
+DB_POOL_TIMEOUT = int(str(os.getenv("DB_POOL_TIMEOUT", "30")).strip("\"' \t\r\n"))
 
 # Credentials & User Settings for IMAP OTP Login
-EMAIL = os.getenv("EMAIL", "nirajchauhan5911@gmail.com")
-APP_PASSWORD = os.getenv("APP_PASSWORD", "")
-MOBILE = os.getenv("MOBILE", "")
+EMAIL = os.getenv("EMAIL", "nirajchauhan5911@gmail.com").strip("\"' \t\r\n")
+APP_PASSWORD = os.getenv("APP_PASSWORD", "").strip("\"' \t\r\n")
+MOBILE = os.getenv("MOBILE", "").strip("\"' \t\r\n")
 
 COOKIES_FILE = PROJECT_ROOT / "cookies.json"
 
