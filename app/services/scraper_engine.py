@@ -29,6 +29,9 @@ from app.exceptions import (
     CaptchaSolveException,
 )
 
+_global_cached_token: Optional[str] = None
+_global_cached_public_key: Optional[str] = None
+
 
 class TrademarkScraper:
     """
@@ -106,9 +109,6 @@ class TrademarkScraper:
                 time.sleep(0.5 * attempt)
         return ""
 
-_global_cached_token: Optional[str] = None
-
-
     def get_antiforgery_token(self, force: bool = False) -> str:
         """Fetches active AntiforgeryToken with auto-healing re-auth and global session caching."""
         global _global_cached_token
@@ -151,9 +151,6 @@ _global_cached_token: Optional[str] = None
                 time.sleep(0.5)
 
         raise CaptchaSolveException("Failed to solve CAPTCHA after 4 attempts.")
-
-_global_cached_public_key: Optional[str] = None
-
 
     def get_public_key(self) -> str:
         global _global_cached_public_key
