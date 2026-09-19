@@ -324,7 +324,12 @@ class TrademarkScraper:
             scraper_logger.warning(f"Modal extraction failed: {e}")
             return {}
 
-    def _scrape_pipeline(self, clean_app_no: str, download_documents: bool = False) -> Dict[str, Any]:
+    def _scrape_pipeline(
+        self,
+        clean_app_no: str,
+        download_documents: bool = False,
+        fetch_modal: bool = True
+    ) -> Dict[str, Any]:
         """Core execution pipeline for a single trademark extraction attempt."""
         self._ensure_session()
 
@@ -400,9 +405,10 @@ class TrademarkScraper:
         }
 
         # Extract Modal details
-        self._step_delay()
-        modal_details = self.extract_modal_details(res_html, token)
-        data.update(modal_details)
+        if fetch_modal:
+            self._step_delay()
+            modal_details = self.extract_modal_details(res_html, token)
+            data.update(modal_details)
 
         try:
             from app.services.log_service import log_scraper_event
@@ -418,7 +424,13 @@ class TrademarkScraper:
 
         return data
 
-    def scrape_trademark(self, app_no: str, download_documents: bool = False, max_retries: int = 3) -> Dict[str, Any]:
+    def scrape_trademark(
+        self,
+        app_no: str,
+        download_documents: bool = False,
+        fetch_modal: bool = True,
+        max_retries: int = 3
+    ) -> Dict[str, Any]:
         """
         Executes trademark scraping pipeline with automated self-healing retry loop.
         Catches any transient portal drops or captcha hiccups, refreshes auth session, and retries.
@@ -428,7 +440,7 @@ class TrademarkScraper:
 
         for attempt in range(1, max_retries + 1):
             try:
-                return self._scrape_pipeline(clean_app_no, download_documents=download_documents)
+                return self._scrape_pipeline(clean_app_no, download_documents=download_documents, fetch_modal=fetch_modal)
             except RecordNotFoundException:
                 # Legitimate 404 - no need to retry
                 raise

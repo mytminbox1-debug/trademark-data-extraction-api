@@ -28,7 +28,7 @@ class StatusService:
         and updates the master database.
         """
         clean_app_no = validate_application_number_path(app_no)
-        raw_data = self.scraper.scrape_trademark(clean_app_no, download_documents=False)
+        raw_data = self.scraper.scrape_trademark(clean_app_no, download_documents=False, fetch_modal=False)
 
         app_record, status_changed, previous_status = upsert_trademark_record(
             db=db,
