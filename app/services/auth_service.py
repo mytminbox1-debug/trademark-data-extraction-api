@@ -47,22 +47,23 @@ def get_safe_tab_token(session: requests.Session) -> str:
 def get_all_auth_accounts() -> List[Dict[str, Any]]:
     """
     Retrieves list of active Gmail auth configurations from .env.
-    Supports multi-account setup (EMAIL_1, EMAIL_2, etc.).
+    Supports multi-account setup (EMAIL, EMAIL_1, EMAIL_2, ..., EMAIL_10).
+    Sorted by Least-Recently-Used (LRU) and cooldown to guarantee fair rotation.
     """
     accounts = []
     seen_emails = set()
     now = datetime.now(timezone.utc)
 
-    # Check .env configurations
+    # Dynamic pool supporting EMAIL, EMAIL_1 .. EMAIL_10
     env_pairs = [
-        (os.getenv("EMAIL", ""), os.getenv("APP_PASSWORD", ""), os.getenv("MOBILE", "")),
-        (os.getenv("EMAIL_1", ""), os.getenv("APP_PASSWORD_1", ""), os.getenv("MOBILE_1", "")),
-        (os.getenv("EMAIL_2", ""), os.getenv("APP_PASSWORD_2", ""), os.getenv("MOBILE_2", "")),
-        (os.getenv("EMAIL_3", ""), os.getenv("APP_PASSWORD_3", ""), os.getenv("MOBILE_3", "")),
-        (os.getenv("EMAIL_4", ""), os.getenv("APP_PASSWORD_4", ""), os.getenv("MOBILE_4", "")),
-        (os.getenv("EMAIL_5", ""), os.getenv("APP_PASSWORD_5", ""), os.getenv("MOBILE_5", "")),
-        (os.getenv("EMAIL_6", ""), os.getenv("APP_PASSWORD_6", ""), os.getenv("MOBILE_6", "")),
+        (os.getenv("EMAIL", ""), os.getenv("APP_PASSWORD", ""), os.getenv("MOBILE", ""))
     ]
+    for i in range(1, 11):
+        env_pairs.append((
+            os.getenv(f"EMAIL_{i}", ""),
+            os.getenv(f"APP_PASSWORD_{i}", ""),
+            os.getenv(f"MOBILE_{i}", "")
+        ))
 
     for em, pw, mob in env_pairs:
         clean_e = em.strip().lower()
@@ -75,14 +76,19 @@ def get_all_auth_accounts() -> List[Dict[str, Any]]:
                 if diff > 0:
                     cooldown_sec = int(diff)
 
+            last_used_dt = _account_last_used.get(clean_e, datetime(2000, 1, 1, tzinfo=timezone.utc))
+
             accounts.append({
                 "id": len(accounts) + 1,
                 "email": em.strip(),
                 "app_password": pw.strip(),
                 "mobile": mob.strip(),
                 "cooldown_remaining_sec": cooldown_sec,
+                "last_used_at": last_used_dt
             })
 
+    # Sort accounts by: 1) cooldown remaining (0 first), 2) oldest last_used_at first (LRU Rotation)
+    accounts.sort(key=lambda a: (a["cooldown_remaining_sec"], a["last_used_at"]))
     return accounts
 
 
