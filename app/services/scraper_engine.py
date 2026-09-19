@@ -32,6 +32,15 @@ from app.exceptions import (
 
 _global_cached_token: Optional[str] = None
 _global_cached_public_key: Optional[str] = None
+_global_search_mode_initialized: bool = False
+
+
+def reset_global_cache():
+    """Resets in-memory cached tokens when session is renewed."""
+    global _global_cached_token, _global_cached_public_key, _global_search_mode_initialized
+    _global_cached_token = None
+    _global_cached_public_key = None
+    _global_search_mode_initialized = False
 
 
 class TrademarkScraper:
@@ -82,7 +91,8 @@ class TrademarkScraper:
 
     def select_search_mode(self, force: bool = False) -> bool:
         """Sets National mode on the e-Register portal."""
-        if self._search_mode_initialized and not force:
+        global _global_search_mode_initialized
+        if (_global_search_mode_initialized or self._search_mode_initialized) and not force:
             return True
         for attempt in range(1, 4):
             try:
@@ -106,6 +116,7 @@ class TrademarkScraper:
                         timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
                     )
                     self._search_mode_initialized = True
+                    _global_search_mode_initialized = True
                     return True
             except Exception as e:
                 scraper_logger.warning(f"Error initializing National search mode (attempt {attempt}/3): {e}")

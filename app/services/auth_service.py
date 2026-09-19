@@ -193,8 +193,7 @@ def invalidate_cookies():
             scraper_logger.info("Invalidated cached session cookies.")
         try:
             import app.services.scraper_engine as se
-            se._global_cached_token = None
-            se._global_cached_public_key = None
+            se.reset_global_cache()
         except Exception:
             pass
     except Exception as e:
