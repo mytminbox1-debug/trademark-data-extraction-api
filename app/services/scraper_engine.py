@@ -367,22 +367,18 @@ class TrademarkScraper:
         fetch_modal: bool = True
     ) -> Dict[str, Any]:
         """Core execution pipeline for a single trademark extraction attempt."""
-        self._ensure_session()
-
         token = self.get_antiforgery_token()
-
-        self._step_delay()
-        captcha = self.solve_captcha()
         public_key = self.get_public_key()
 
-        self._step_delay()
+        # Run store_application in parallel while fetching & solving captcha
         with ThreadPoolExecutor(max_workers=2) as tpe:
-            f1 = tpe.submit(self.validate_captcha, captcha, public_key)
-            f2 = tpe.submit(self.store_application, clean_app_no, public_key)
-            f1.result()
-            f2.result()
+            fut_store = tpe.submit(self.store_application, clean_app_no, public_key)
+            captcha = self.solve_captcha()
+            fut_store.result()
 
-        self._step_delay()
+        # Validate captcha
+        self.validate_captcha(captcha, public_key)
+
         res_html = self.submit_form(token, captcha, clean_app_no)
         sel = Selector(res_html)
 
