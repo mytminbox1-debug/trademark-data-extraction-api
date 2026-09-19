@@ -50,6 +50,7 @@ class SessionDaemon:
         self._last_standby_heartbeat: Optional[datetime] = None
         self._last_renew: Optional[datetime] = None
         self._last_swap: Optional[datetime] = None
+        self._last_prewarm_attempt_time: float = 0.0
 
         self._active_heartbeat_status: str = "INITIALIZING"
         self._standby_status: str = "IDLE"  # IDLE, PREWARMING, READY, FAILED
@@ -169,14 +170,21 @@ class SessionDaemon:
     def trigger_standby_prewarm(self, force: bool = False) -> bool:
         """
         Launches background pre-warming of the standby session using an alternating account.
+        Throttles pre-warm attempts by at least 90s to avoid hammering accounts on cooldown.
         """
+        if not force and (time.time() - self._last_prewarm_attempt_time < 90):
+            return False
+
         if self._is_prewarming and not force:
             return False
 
         with self._prewarm_lock:
+            if not force and (time.time() - self._last_prewarm_attempt_time < 90):
+                return False
             if self._is_prewarming and not force:
                 return False
             self._is_prewarming = True
+            self._last_prewarm_attempt_time = time.time()
             self._standby_status = "PREWARMING"
 
         def _prewarm_worker():
@@ -191,7 +199,7 @@ class SessionDaemon:
                     scraper_logger.info("[SessionDaemon] Standby session successfully pre-warmed & ready for instant 0ms hot-swap!")
                 else:
                     self._standby_status = "FAILED"
-                    scraper_logger.warning("[SessionDaemon] Standby pre-warm failed.")
+                    scraper_logger.warning("[SessionDaemon] Standby pre-warm failed or no alternate ready account available.")
             except Exception as e:
                 self._standby_status = "FAILED"
                 scraper_logger.error(f"[SessionDaemon] Standby pre-warm error: {e}")

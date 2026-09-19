@@ -258,7 +258,8 @@ def get_standby_session_info() -> Dict[str, Any]:
 def get_next_rotating_account(exclude_email: Optional[str] = None) -> Optional[dict]:
     """
     Selects the next best account from the pool for standby pre-warming,
-    explicitly alternating away from exclude_email (the currently active email).
+    explicitly alternating away from exclude_email (the currently active email)
+    and strictly ignoring accounts on daily limit or long cooldowns (>60s).
     """
     accounts = get_all_auth_accounts()
     if not accounts:
@@ -274,17 +275,16 @@ def get_next_rotating_account(exclude_email: Optional[str] = None) -> Optional[d
     if alternating_ready:
         return alternating_ready[0]
 
-    # Second priority: any account not the current email (even if on minor cooldown)
-    alternating_any = [
+    # Second priority: any account not the current email ONLY IF cooldown is minor (<= 60s)
+    alternating_minor_cooldown = [
         a for a in accounts
-        if a["email"].lower() != clean_exclude
+        if a["email"].lower() != clean_exclude and a["cooldown_remaining_sec"] <= 60
     ]
-    if alternating_any:
-        return alternating_any[0]
+    if alternating_minor_cooldown:
+        return alternating_minor_cooldown[0]
 
-    # Fallback if only 1 account configured in the entire pool
-    ready = [a for a in accounts if a["cooldown_remaining_sec"] == 0]
-    return ready[0] if ready else accounts[0]
+    # If all other accounts are exhausted/on long cooldown, do not attempt standby with an exhausted account
+    return None
 
 
 def _authenticate_single_account_worker(
