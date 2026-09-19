@@ -155,16 +155,13 @@ def get_otp_from_gmail(
         elapsed = int(time.time() - start_time)
         try:
             with MailBox("imap.gmail.com").login(clean_email, clean_pass, "INBOX") as mailbox:
-                messages = mailbox.fetch(
-                    AND(to=clean_email),
-                    reverse=True,
-                    limit=5
-                )
+                # Fetch latest 10 messages to avoid IMAP search filter misses
+                messages = list(mailbox.fetch(reverse=True, limit=10))
 
                 for msg in messages:
                     if msg.date:
                         try:
-                            if msg.date.timestamp() < (min_time - 15):
+                            if msg.date.timestamp() < (min_time - 30):
                                 continue
                         except Exception:
                             pass
@@ -179,7 +176,6 @@ def get_otp_from_gmail(
                         return otp_code
         except Exception as e:
             scraper_logger.warning(f"Gmail IMAP probe error ({clean_email}): {e}")
-            break
 
         time.sleep(1.5)
 
