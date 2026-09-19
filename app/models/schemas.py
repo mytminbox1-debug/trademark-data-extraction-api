@@ -22,19 +22,30 @@ class ApplicationStatusResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 class TrademarkDetailResponse(BaseModel):
-    success: bool = True
-    application_number: str
-    applicant_name: Optional[str] = None
-    status: str
-    filing_date: Optional[str] = None
-    class_number: Optional[str] = None
-    tm_applied_for: Optional[str] = None
-    tm_type: Optional[str] = None
-    filing_mode: Optional[str] = None
-    user_detail: Optional[str] = None
-    publication_details: Optional[str] = None
-    valid_upto: Optional[str] = None
-    additional_details: Optional[Dict[str, Any]] = None
-    last_synced_at: Optional[datetime] = None
-    created_at: Optional[datetime] = None
-    updated_at: Optional[datetime] = None
+    Applicant_Name: Optional[str] = None
+    Application_Number: str
+    Class: Optional[str] = None
+    Document_Info: Optional[Any] = None
+    Filing_Date: Optional[str] = None
+    Filing_Mode: Optional[str] = None
+    Appropriate_Office: Optional[str] = None
+    Attorney_Address: Optional[str] = None
+    Attorney_Name: Optional[str] = None
+    Country: Optional[str] = None
+    Date_of_Application: Optional[str] = None
+    Email_Id: Optional[str] = None
+    Goods_Service_Details: Optional[str] = None
+    Proprietor_Address: Optional[str] = None
+    Proprietor_Name: Optional[str] = None
+    Proprietor_Type: Optional[str] = None
+    State: Optional[str] = None
+    TM_Application_No: Optional[str] = None
+    TM_Applied_For: Optional[str] = None
+    TM_Category: Optional[str] = None
+    TM_Type: Optional[str] = None
+    User_Detail: Optional[str] = None
+    Publication_Details: Optional[str] = None
+    Requested_By: Optional[str] = None
+    Valid_Upto: Optional[str] = None
+    Status: str
+
