@@ -184,6 +184,12 @@ def invalidate_cookies():
         if os.path.exists(COOKIES_FILE):
             os.remove(COOKIES_FILE)
             scraper_logger.info("Invalidated cached session cookies.")
+        try:
+            import app.services.scraper_engine as se
+            se._global_cached_token = None
+            se._global_cached_public_key = None
+        except Exception:
+            pass
     except Exception as e:
         scraper_logger.warning(f"Error removing cookies file: {e}")
 
@@ -359,49 +365,59 @@ def _authenticate_single_account_worker(
                 return None
 
         if verified:
-            # Winner takes all: Signal other thread to immediately cancel
-            stop_event.set()
-            scraper_logger.info(f"[Winner] Account '{curr_email}' won the Dual-Race! Authenticated first.")
-            mark_account_used(curr_email)
-            try:
-                from app.services.log_service import log_scraper_event
-                log_scraper_event(
-                    action="GMAIL_OTP_RACE_WINNER",
-                    status="SUCCESS",
-                    message=f"Account '{curr_email}' won the Dual-Race and authenticated session.",
-                    account_used=curr_email
-                )
-            except Exception:
-                pass
+            with _auth_lock:
+                if stop_event.is_set():
+                    return None
+                stop_event.set()
+                scraper_logger.info(f"[Winner] Account '{curr_email}' won the Dual-Race! Authenticated first.")
+                mark_account_used(curr_email)
+                try:
+                    from app.services.log_service import log_scraper_event
+                    log_scraper_event(
+                        action="GMAIL_OTP_RACE_WINNER",
+                        status="SUCCESS",
+                        message=f"Account '{curr_email}' won the Dual-Race and authenticated session.",
+                        account_used=curr_email
+                    )
+                except Exception:
+                    pass
 
-            try:
-                candidate_session.get(f"{BASE_URL}/TradeMarkApplication/ViewRegistered", headers=headers, timeout=req_timeout)
-            except Exception:
-                pass
+                try:
+                    candidate_session.get(f"{BASE_URL}/TradeMarkApplication/ViewRegistered", headers=headers, timeout=req_timeout)
+                except Exception:
+                    pass
 
-            cookies_dict = candidate_session.cookies.get_dict()
-            if tab_token:
-                cookies_dict["TabToken"] = tab_token
-            elif not cookies_dict.get("TabToken"):
-                safe_tt = get_safe_tab_token(candidate_session)
-                if safe_tt:
-                    cookies_dict["TabToken"] = safe_tt
+                cookies_dict = candidate_session.cookies.get_dict()
+                if tab_token:
+                    cookies_dict["TabToken"] = tab_token
+                elif not cookies_dict.get("TabToken"):
+                    safe_tt = get_safe_tab_token(candidate_session)
+                    if safe_tt:
+                        cookies_dict["TabToken"] = safe_tt
 
-            cookies_data = {
-                "cookies": cookies_dict,
-                "saved_at": time.time(),
-                "created_at": time.time(),
-                "email": curr_email,
-                "account_email": curr_email
-            }
+                cookies_data = {
+                    "cookies": cookies_dict,
+                    "user_agent": headers.get('User-Agent', ''),
+                    "saved_at": time.time(),
+                    "created_at": time.time(),
+                    "email": curr_email,
+                    "account_email": curr_email
+                }
 
-            temp_file = COOKIES_FILE.with_suffix(".tmp")
-            with open(temp_file, "w", encoding="utf-8") as fp:
-                json.dump(cookies_data, fp, ensure_ascii=False, indent=4)
-            os.replace(temp_file, COOKIES_FILE)
+                temp_file = COOKIES_FILE.with_suffix(".tmp")
+                with open(temp_file, "w", encoding="utf-8") as fp:
+                    json.dump(cookies_data, fp, ensure_ascii=False, indent=4)
+                os.replace(temp_file, COOKIES_FILE)
 
-            scraper_logger.info("Shared session cookies saved & broadcast to all waiting users!")
-            return cookies_dict
+                try:
+                    import app.services.scraper_engine as se
+                    se._global_cached_token = None
+                    se._global_cached_public_key = None
+                except Exception:
+                    pass
+
+                scraper_logger.info("Shared session cookies saved & broadcast to all waiting users!")
+                return cookies_dict
 
     except Exception as ex:
         scraper_logger.warning(f"Candidate worker error for {curr_email}: {ex}")
@@ -503,6 +519,9 @@ def load_or_refresh_cookies(
                     data = json.load(f)
                 cookie_map = data.get("cookies", {})
                 session.cookies.update(cookie_map)
+                ua = data.get("user_agent")
+                if ua:
+                    headers["User-Agent"] = ua
                 tab_token = cookie_map.get("TabToken", "") or get_safe_tab_token(session)
                 if tab_token:
                     headers["Tab-Token"] = tab_token
@@ -514,6 +533,15 @@ def load_or_refresh_cookies(
         cookies = login(session)
         if cookies:
             session.cookies.update(cookies)
+            try:
+                if os.path.exists(COOKIES_FILE):
+                    with open(COOKIES_FILE, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    ua = data.get("user_agent")
+                    if ua:
+                        headers["User-Agent"] = ua
+            except Exception:
+                pass
             tab_token = cookies.get("TabToken", "") or get_safe_tab_token(session)
             if tab_token:
                 headers["Tab-Token"] = tab_token

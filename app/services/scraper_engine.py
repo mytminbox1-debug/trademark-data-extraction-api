@@ -80,8 +80,10 @@ class TrademarkScraper:
     def _ensure_session(self, force_refresh: bool = False):
         load_or_refresh_cookies(self.session, self.headers, force_refresh=force_refresh)
 
-    def select_search_mode(self, force: bool = False) -> str:
-        """Sets National mode on the e-Register portal and returns the active AntiforgeryToken with retry."""
+    def select_search_mode(self, force: bool = False) -> bool:
+        """Sets National mode on the e-Register portal."""
+        if self._search_mode_initialized and not force:
+            return True
         for attempt in range(1, 4):
             try:
                 self._ensure_session(force_refresh=(force and attempt == 1))
@@ -94,40 +96,46 @@ class TrademarkScraper:
                 token_match = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res_ereg.text)
                 if token_match:
                     token = token_match.group(1)
+                    headers_form = self.headers.copy()
+                    headers_form["Content-Type"] = "application/x-www-form-urlencoded"
                     self._step_delay()
-                    res_form = self.session.post(
+                    self.session.post(
                         f"{BASE_URL}/TradeMarkApplication/ViewRegisterForm",
-                        headers=self.headers,
+                        headers=headers_form,
                         data={'Location': 'National', 'AntiforgeryToken': token},
                         timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
                     )
-                    m2 = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res_form.text)
-                    if m2:
-                        return m2.group(1)
-                    return token
+                    self._search_mode_initialized = True
+                    return True
             except Exception as e:
                 scraper_logger.warning(f"Error initializing National search mode (attempt {attempt}/3): {e}")
                 time.sleep(0.5 * attempt)
-        return ""
+        return False
 
     def get_antiforgery_token(self, force: bool = False) -> str:
-        """Fetches active AntiforgeryToken with auto-healing re-auth and global session caching."""
+        """Fetches active AntiforgeryToken from ViewRegistered page with global session caching."""
         global _global_cached_token
         if not force and _global_cached_token:
             return _global_cached_token
 
-        token = self.select_search_mode(force=force)
-        if token:
-            _global_cached_token = token
-            return token
+        self.select_search_mode(force=force)
+        self._human_delay()
+        try:
+            res = self.session.get(
+                f"{BASE_URL}/TradeMarkApplication/ViewRegistered",
+                headers=self.headers,
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+            )
+            token_match = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', res.text)
+            if token_match:
+                token = token_match.group(1)
+                _global_cached_token = token
+                return token
+        except Exception as e:
+            scraper_logger.warning(f"Error fetching AntiforgeryToken from ViewRegistered: {e}")
 
-        # If token missing or session expired on portal, force fresh authentication and retry
-        scraper_logger.warning("Session token missing on portal. Auto-healing session with fresh authentication...")
-        self._ensure_session(force_refresh=True)
-        token = self.select_search_mode(force=True)
-        if token:
-            _global_cached_token = token
-            return token
+        if not force:
+            return self.get_antiforgery_token(force=True)
 
         raise ScraperPortalException("Failed to obtain AntiforgeryToken from IP India portal.")
 
@@ -318,7 +326,6 @@ class TrademarkScraper:
 
     def _scrape_pipeline(self, clean_app_no: str, download_documents: bool = False) -> Dict[str, Any]:
         """Core execution pipeline for a single trademark extraction attempt."""
-        self.headers['User-Agent'] = random.choice(USER_AGENT_POOL)
         self._ensure_session()
 
         token = self.get_antiforgery_token()
