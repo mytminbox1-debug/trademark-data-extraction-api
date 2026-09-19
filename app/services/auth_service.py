@@ -28,6 +28,7 @@ from app.exceptions import (
 from app.services.captcha_crypto import solve_math_captcha
 
 _auth_lock = threading.Lock()
+_save_lock = threading.Lock()
 _account_cooldowns: Dict[str, datetime] = {}
 _account_last_used: Dict[str, datetime] = {}
 
@@ -365,7 +366,7 @@ def _authenticate_single_account_worker(
                 return None
 
         if verified:
-            with _auth_lock:
+            with _save_lock:
                 if stop_event.is_set():
                     return None
                 stop_event.set()
