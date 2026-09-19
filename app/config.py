@@ -35,9 +35,13 @@ APP_PASSWORD = os.getenv("APP_PASSWORD", "").strip("\"' \t\r\n")
 MOBILE = os.getenv("MOBILE", "").strip("\"' \t\r\n")
 
 COOKIES_FILE = PROJECT_ROOT / "cookies.json"
+STANDBY_COOKIES_FILE = PROJECT_ROOT / "standby_cookies.json"
 
 # Session & Cookie Expiry Settings (in seconds)
 COOKIE_EXPIRE_SECONDS = 25 * 60  # 25 minutes
+STANDBY_PREWARM_THRESHOLD_SECONDS = int(os.getenv("STANDBY_PREWARM_THRESHOLD_SECONDS", str(18 * 60)))  # 18 minutes
+PROACTIVE_RENEWAL_SECONDS = int(os.getenv("PROACTIVE_RENEWAL_SECONDS", str(22 * 60)))  # 22 minutes
+HEARTBEAT_INTERVAL_SECONDS = int(os.getenv("HEARTBEAT_INTERVAL_SECONDS", str(4 * 60)))  # 4 minutes
 IMAP_TIMEOUT_SECONDS = int(os.getenv("IMAP_TIMEOUT_SECONDS", "45"))
 
 # Anti-Bot Rate Limiting & Delays (Ultra-Fast Zero-Overhead Mode)

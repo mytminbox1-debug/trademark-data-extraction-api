@@ -9,6 +9,8 @@ __pycache__/
 
 # Session cookies
 cookies.json
+standby_cookies.json
+*.tmp
 
 # Local databases & logs
 *.db

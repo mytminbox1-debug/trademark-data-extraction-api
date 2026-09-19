@@ -13,6 +13,7 @@ from sqlalchemy import select
 from app.config import (
     BASE_URL,
     COOKIES_FILE,
+    STANDBY_COOKIES_FILE,
     COOKIE_EXPIRE_SECONDS,
     IMAP_TIMEOUT_SECONDS,
     EMAIL,
@@ -190,7 +191,7 @@ def invalidate_cookies():
     try:
         if os.path.exists(COOKIES_FILE):
             os.remove(COOKIES_FILE)
-            scraper_logger.info("Invalidated cached session cookies.")
+            scraper_logger.info("Invalidated cached active session cookies.")
         try:
             import app.services.scraper_engine as se
             se.reset_global_cache()
@@ -198,6 +199,16 @@ def invalidate_cookies():
             pass
     except Exception as e:
         scraper_logger.warning(f"Error removing cookies file: {e}")
+
+
+def invalidate_standby_cookies():
+    """Removes cached standby_cookies.json."""
+    try:
+        if os.path.exists(STANDBY_COOKIES_FILE):
+            os.remove(STANDBY_COOKIES_FILE)
+            scraper_logger.info("Invalidated standby session cookies.")
+    except Exception as e:
+        scraper_logger.warning(f"Error removing standby cookies file: {e}")
 
 
 def is_cookie_valid() -> bool:
@@ -213,15 +224,87 @@ def is_cookie_valid() -> bool:
         return False
 
 
+def is_standby_cookie_valid() -> bool:
+    """Checks if standby_cookies.json exists and is fresh."""
+    if not os.path.exists(STANDBY_COOKIES_FILE):
+        return False
+    try:
+        with open(STANDBY_COOKIES_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        saved_at = data.get("saved_at") or data.get("created_at") or 0
+        return (time.time() - saved_at) < COOKIE_EXPIRE_SECONDS
+    except Exception:
+        return False
+
+
+def get_active_session_info() -> Dict[str, Any]:
+    """Retrieves metadata from active cookies.json."""
+    if not os.path.exists(COOKIES_FILE):
+        return {}
+    try:
+        with open(COOKIES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def get_standby_session_info() -> Dict[str, Any]:
+    """Retrieves metadata from standby_cookies.json."""
+    if not os.path.exists(STANDBY_COOKIES_FILE):
+        return {}
+    try:
+        with open(STANDBY_COOKIES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def get_next_rotating_account(exclude_email: Optional[str] = None) -> Optional[dict]:
+    """
+    Selects the next best account from the pool for standby pre-warming,
+    explicitly alternating away from exclude_email (the currently active email).
+    """
+    accounts = get_all_auth_accounts()
+    if not accounts:
+        return None
+
+    clean_exclude = (exclude_email or "").strip().lower()
+
+    # First priority: accounts that are not the current active email and have 0 cooldown
+    alternating_ready = [
+        a for a in accounts
+        if a["email"].lower() != clean_exclude and a["cooldown_remaining_sec"] == 0
+    ]
+    if alternating_ready:
+        return alternating_ready[0]
+
+    # Second priority: any account not the current email (even if on minor cooldown)
+    alternating_any = [
+        a for a in accounts
+        if a["email"].lower() != clean_exclude
+    ]
+    if alternating_any:
+        return alternating_any[0]
+
+    # Fallback if only 1 account configured in the entire pool
+    ready = [a for a in accounts if a["cooldown_remaining_sec"] == 0]
+    return ready[0] if ready else accounts[0]
+
+
 def _authenticate_single_account_worker(
     account: dict,
     stop_event: threading.Event,
-    req_timeout: tuple = (10, 35)
+    req_timeout: tuple = (10, 35),
+    target_file: Optional[Any] = None,
+    is_standby: bool = False
 ) -> Optional[dict]:
     """
-    Worker function executed in parallel for candidate accounts in the racing pair.
-    Returns session cookie dictionary if this account wins the race and verifies OTP first.
+    Worker function executed in parallel for candidate accounts in the racing pair or for standby.
+    Returns session cookie dictionary if this account verifies OTP first.
     """
+    if target_file is None:
+        target_file = COOKIES_FILE
+
     curr_email = account["email"]
     curr_pass = account["app_password"]
     curr_mobile = account.get("mobile", "")
@@ -235,7 +318,8 @@ def _authenticate_single_account_worker(
         if stop_event.is_set():
             return None
 
-        scraper_logger.info(f"[Dual-Race Candidate] Starting authentication for: {curr_email}...")
+        role_tag = "[Standby Prewarm]" if is_standby else "[Dual-Race Candidate]"
+        scraper_logger.info(f"{role_tag} Starting authentication for: {curr_email}...")
         candidate_session.get(BASE_URL, headers=headers, timeout=req_timeout)
 
         if stop_event.is_set():
@@ -375,14 +459,14 @@ def _authenticate_single_account_worker(
                 if stop_event.is_set():
                     return None
                 stop_event.set()
-                scraper_logger.info(f"[Winner] Account '{curr_email}' won the Dual-Race! Authenticated first.")
+                scraper_logger.info(f"{'[Standby Ready]' if is_standby else '[Winner]'} Account '{curr_email}' authenticated successfully!")
                 mark_account_used(curr_email)
                 try:
                     from app.services.log_service import log_scraper_event
                     log_scraper_event(
-                        action="GMAIL_OTP_RACE_WINNER",
+                        action="STANDBY_SESSION_PREWARM" if is_standby else "GMAIL_OTP_RACE_WINNER",
                         status="SUCCESS",
-                        message=f"Account '{curr_email}' won the Dual-Race and authenticated session.",
+                        message=f"Account '{curr_email}' authenticated {'standby' if is_standby else 'active'} session.",
                         account_used=curr_email
                     )
                 except Exception:
@@ -432,22 +516,26 @@ def _authenticate_single_account_worker(
                     "public_key": public_key
                 }
 
-                temp_file = COOKIES_FILE.with_suffix(".tmp")
+                temp_file = target_file.with_suffix(".tmp")
                 with open(temp_file, "w", encoding="utf-8") as fp:
                     json.dump(cookies_data, fp, ensure_ascii=False, indent=4)
-                os.replace(temp_file, COOKIES_FILE)
+                os.replace(temp_file, target_file)
 
-                try:
-                    import app.services.scraper_engine as se
-                    if antiforgery_token:
-                        se._global_cached_token = antiforgery_token
-                        se._global_search_mode_initialized = True
-                    if public_key:
-                        se._global_cached_public_key = public_key
-                except Exception:
-                    pass
+                # Only update global RAM caches immediately if saving active session
+                if not is_standby:
+                    try:
+                        import app.services.scraper_engine as se
+                        if antiforgery_token:
+                            se._global_cached_token = antiforgery_token
+                            se._global_search_mode_initialized = True
+                        if public_key:
+                            se._global_cached_public_key = public_key
+                    except Exception:
+                        pass
+                    scraper_logger.info("Shared active session cookies saved & broadcast to all waiting users!")
+                else:
+                    scraper_logger.info(f"Hot-Standby session for '{curr_email}' pre-warmed and ready in {target_file.name}!")
 
-                scraper_logger.info("Shared session cookies saved & broadcast to all waiting users!")
                 return cookies_dict
 
     except Exception as ex:
@@ -455,6 +543,87 @@ def _authenticate_single_account_worker(
         mark_account_cooldown(curr_email, 45)
 
     return None
+
+
+def authenticate_standby_account(exclude_email: Optional[str] = None) -> Optional[dict]:
+    """
+    Pre-warms an alternating standby session in the background and saves to standby_cookies.json.
+    """
+    target_account = get_next_rotating_account(exclude_email=exclude_email)
+    if not target_account:
+        scraper_logger.warning("[Standby] No candidate account available for standby authentication.")
+        return None
+
+    stop_event = threading.Event()
+    scraper_logger.info(f"[Standby] Pre-warming standby session using account '{target_account['email']}' (Excluding: '{exclude_email}')...")
+    res = _authenticate_single_account_worker(
+        account=target_account,
+        stop_event=stop_event,
+        target_file=STANDBY_COOKIES_FILE,
+        is_standby=True
+    )
+    return res
+
+
+def promote_standby_to_active() -> bool:
+    """
+    Promotes standby_cookies.json to cookies.json with zero downtime (0ms instant swap).
+    Instantly hot-reloads memory caches for AntiforgeryToken and Public Key.
+    """
+    with _auth_lock:
+        if not os.path.exists(STANDBY_COOKIES_FILE):
+            scraper_logger.warning("Cannot promote standby: standby_cookies.json not found.")
+            return False
+
+        try:
+            with open(STANDBY_COOKIES_FILE, "r", encoding="utf-8") as f:
+                standby_data = json.load(f)
+
+            saved_at = standby_data.get("saved_at") or 0
+            if (time.time() - saved_at) > COOKIE_EXPIRE_SECONDS:
+                scraper_logger.warning("Cannot promote standby: standby_cookies.json has expired.")
+                invalidate_standby_cookies()
+                return False
+
+            email_promoted = standby_data.get("email") or standby_data.get("account_email") or "unknown"
+
+            # Atomic swap to active cookies
+            temp_file = COOKIES_FILE.with_suffix(".tmp")
+            with open(temp_file, "w", encoding="utf-8") as fp:
+                json.dump(standby_data, fp, ensure_ascii=False, indent=4)
+            os.replace(temp_file, COOKIES_FILE)
+
+            # Remove standby file as it has now become active
+            invalidate_standby_cookies()
+
+            # Hot-reload in-memory caches instantly
+            try:
+                import app.services.scraper_engine as se
+                aft = standby_data.get("antiforgery_token")
+                pk = standby_data.get("public_key")
+                if aft:
+                    se._global_cached_token = aft
+                    se._global_search_mode_initialized = True
+                if pk:
+                    se._global_cached_public_key = pk
+            except Exception:
+                pass
+
+            scraper_logger.info(f"⚡ [HOT-SWAP] Successfully promoted Standby Session ('{email_promoted}') to ACTIVE with 0ms downtime!")
+            try:
+                from app.services.log_service import log_scraper_event
+                log_scraper_event(
+                    action="SESSION_HOT_SWAP_PROMOTION",
+                    status="SUCCESS",
+                    message=f"Promoted standby session for '{email_promoted}' to active (0ms downtime).",
+                    account_used=email_promoted
+                )
+            except Exception:
+                pass
+            return True
+        except Exception as e:
+            scraper_logger.error(f"Failed to promote standby to active: {e}")
+            return False
 
 
 def login(session: requests.Session, retry_count: int = 0, max_retries: int = 5) -> dict:

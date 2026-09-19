@@ -1,6 +1,11 @@
 from fastapi import APIRouter
 from app.services.session_daemon import session_daemon
-from app.services.auth_service import invalidate_cookies
+from app.services.auth_service import (
+    invalidate_cookies,
+    invalidate_standby_cookies,
+    promote_standby_to_active,
+    is_standby_cookie_valid,
+)
 
 router = APIRouter(prefix="/session", tags=["Session & Daemon Management API"])
 
@@ -8,7 +13,7 @@ router = APIRouter(prefix="/session", tags=["Session & Daemon Management API"])
 @router.get("/status", summary="Get Hot-Standby Session Health & Status")
 def get_session_status():
     """
-    Returns current health status, cookie age, keep-alive heartbeat status,
+    Returns current health status, cookie age, active & standby telemetry,
     and diagnostic information of the background Session Daemon.
     """
     return session_daemon.get_status()
@@ -17,7 +22,36 @@ def get_session_status():
 @router.post("/refresh", summary="Force Background Session Renewal")
 def force_session_refresh():
     """
-    Manually invalidates active cookies and triggers the background daemon to re-authenticate.
+    Manually invalidates active and standby cookies and triggers the background daemon to re-authenticate.
     """
     invalidate_cookies()
-    return {"success": True, "message": "Session invalidated. Background daemon will auto-renew immediately."}
+    invalidate_standby_cookies()
+    return {"success": True, "message": "Session cookies invalidated. Background daemon will auto-renew immediately."}
+
+
+@router.post("/prewarm", summary="Trigger Standby Session Pre-warming")
+def trigger_standby_prewarm():
+    """
+    Manually triggers background pre-warming of a standby session using an alternating account.
+    """
+    triggered = session_daemon.trigger_standby_prewarm(force=True)
+    return {
+        "success": triggered,
+        "message": "Standby pre-warming initiated in background." if triggered else "Standby pre-warming already in progress."
+    }
+
+
+@router.post("/swap", summary="Force Immediate Hot-Swap to Standby Session")
+def force_session_swap():
+    """
+    Manually performs an instant 0ms swap from Standby to Active if a valid standby session is ready.
+    """
+    if not is_standby_cookie_valid():
+        return {"success": False, "message": "No valid standby session ready to swap. Try triggering pre-warming first."}
+
+    promoted = promote_standby_to_active()
+    return {
+        "success": promoted,
+        "message": "Successfully promoted standby session to active (0ms swap)." if promoted else "Failed to promote standby session."
+    }
+
