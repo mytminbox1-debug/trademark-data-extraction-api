@@ -11,6 +11,7 @@ from app.config import BASE_URL
 from app.database import init_db
 from app.api.v1.router import api_v1_router
 from app.logger import app_logger
+from app.services.session_daemon import session_daemon
 from app.exceptions import TrademarkApiException
 
 
@@ -19,9 +20,12 @@ async def lifespan(app: FastAPI):
     # Startup lifecycle
     app_logger.info("Initializing Trademark Data Extraction API service...")
     init_db()
+    # Start Hot-Standby Warm Session Keeper Daemon
+    session_daemon.start_in_background()
     yield
     # Shutdown lifecycle
     app_logger.info("Shutting down Trademark Data Extraction API service...")
+    session_daemon.stop()
 
 
 app = FastAPI(
