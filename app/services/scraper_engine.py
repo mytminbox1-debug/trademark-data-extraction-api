@@ -11,6 +11,7 @@ from urllib3.util.retry import Retry
 from parsel import Selector
 
 import json
+import threading
 from app.config import (
     BASE_URL,
     COOKIES_FILE,
@@ -35,6 +36,7 @@ from app.exceptions import (
 _global_cached_token: Optional[str] = None
 _global_cached_public_key: Optional[str] = None
 _global_search_mode_initialized: bool = False
+_portal_search_lock = threading.Lock()
 
 
 def reset_global_cache():
@@ -370,16 +372,18 @@ class TrademarkScraper:
         token = self.get_antiforgery_token()
         public_key = self.get_public_key()
 
-        # Run store_application in parallel while fetching & solving captcha
-        with ThreadPoolExecutor(max_workers=2) as tpe:
-            fut_store = tpe.submit(self.store_application, clean_app_no, public_key)
-            captcha = self.solve_captcha()
-            fut_store.result()
+        # Thread synchronization: Prevent concurrent workers from stomping on IP India's single CAPTCHA state
+        with _portal_search_lock:
+            # Run store_application in parallel while fetching & solving captcha
+            with ThreadPoolExecutor(max_workers=2) as tpe:
+                fut_store = tpe.submit(self.store_application, clean_app_no, public_key)
+                captcha = self.solve_captcha()
+                fut_store.result()
 
-        # Validate captcha
-        self.validate_captcha(captcha, public_key)
+            # Validate captcha
+            self.validate_captcha(captcha, public_key)
+            res_html = self.submit_form(token, captcha, clean_app_no)
 
-        res_html = self.submit_form(token, captcha, clean_app_no)
         sel = Selector(res_html)
 
         # Check for "Record Not Found"
@@ -461,11 +465,11 @@ class TrademarkScraper:
         app_no: str,
         download_documents: bool = False,
         fetch_modal: bool = True,
-        max_retries: int = 3
+        max_retries: int = 4
     ) -> Dict[str, Any]:
         """
         Executes trademark scraping pipeline with automated self-healing retry loop.
-        Catches any transient portal drops or captcha hiccups, refreshes auth session, and retries.
+        Catches transient portal drops or captcha hiccups and retries without premature session invalidation.
         """
         clean_app_no = str(app_no).strip()
         last_exception = None
@@ -483,20 +487,21 @@ class TrademarkScraper:
                     f"({type(ex).__name__}: {ex}). Retrying..."
                 )
                 if attempt < max_retries:
-                    # Only re-authenticate if session cookie is actually expired or on the final retry attempt
                     from app.services.auth_service import is_cookie_valid, invalidate_cookies
-                    if not is_cookie_valid() or attempt == max_retries - 1:
+                    # Only invalidate if cookies file is truly missing/expired or on the very last attempt
+                    if not is_cookie_valid() or attempt == (max_retries - 1):
                         try:
                             invalidate_cookies()
                             self._ensure_session(force_refresh=True)
                         except Exception as auth_err:
-                            scraper_logger.warning(f"Re-auth attempt failed: {auth_err}")
+                            scraper_logger.warning(f"Re-auth attempt notice: {auth_err}")
                     else:
-                        # Reuse existing session
+                        # Existing session is intact - simply wait a moment and retry captcha cleanly
                         self._ensure_session(force_refresh=False)
-                    time.sleep(1.0 * attempt)
+                    time.sleep(0.6 * attempt)
 
         if isinstance(last_exception, (ScraperPortalException, CaptchaSolveException)):
             raise last_exception
         raise ScraperPortalException(f"Scraping failed for #{clean_app_no} after {max_retries} attempts: {str(last_exception)}")
+
 

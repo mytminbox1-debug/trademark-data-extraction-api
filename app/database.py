@@ -145,7 +145,7 @@ def upsert_trademark_record(
     notes: Optional[str] = None
 ) -> tuple[TrademarkApplication, bool, Optional[str]]:
     """
-    Inserts or updates trademark record cleanly in trademark_applications.
+    Inserts or updates trademark record cleanly with atomic concurrency handling.
     """
     app_no = str(data.get("Application Number", "")).strip()
     if not app_no:
@@ -153,71 +153,80 @@ def upsert_trademark_record(
 
     now = datetime.now(timezone.utc)
     new_status = data.get("status") or data.get("Status") or "Under Examination"
-
     modal_data = {k: v for k, v in data.items() if k.startswith("Modal ")}
 
+    record_values = {
+        "applicant_name": data.get("Applicant Name") or data.get("Proprietor Name") or "",
+        "status": new_status,
+        "filing_date": data.get("Filing Date") or data.get("Date of Application") or "",
+        "class_number": str(data.get("Class") or ""),
+        "tm_applied_for": data.get("TM Applied For") or data.get("Trade Mark") or "",
+        "tm_type": data.get("TM Type") or "",
+        "filing_mode": data.get("Filing Mode") or "",
+        "user_detail": data.get("User Detail") or "",
+        "publication_details": data.get("Publication Details") or "",
+        "valid_upto": data.get("Valid Upto") or "",
+        "modal_data": modal_data if modal_data else None,
+        "last_synced_at": now,
+        "updated_at": now,
+    }
+
     try:
-        app = get_application_by_number(db, app_no)
-        status_changed = False
-        previous_status = None
+        # Atomic dialect-specific UPSERT to completely eliminate UniqueViolation race conditions
+        bind_dialect = db.bind.dialect.name if db.bind else "sqlite"
 
-        if app is None:
-            # Create new record
-            status_changed = True
-            app = TrademarkApplication(
+        if bind_dialect == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+            stmt = pg_insert(TrademarkApplication).values(
                 application_number=app_no,
-                applicant_name=data.get("Applicant Name") or data.get("Proprietor Name") or "",
-                status=new_status,
-                filing_date=data.get("Filing Date") or data.get("Date of Application") or "",
-                class_number=str(data.get("Class") or ""),
-                tm_applied_for=data.get("TM Applied For") or data.get("Trade Mark") or "",
-                tm_type=data.get("TM Type") or "",
-                filing_mode=data.get("Filing Mode") or "",
-                user_detail=data.get("User Detail") or "",
-                publication_details=data.get("Publication Details") or "",
-                valid_upto=data.get("Valid Upto") or "",
-                modal_data=modal_data if modal_data else None,
-                last_synced_at=now,
                 created_at=now,
-                updated_at=now,
+                **record_values
+            ).on_conflict_do_update(
+                index_elements=["application_number"],
+                set_=record_values
             )
-            db.add(app)
+            db.execute(stmt)
+            db.commit()
+            app = get_application_by_number(db, app_no)
+            return app, True, None
+
+        elif bind_dialect == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+            stmt = sqlite_insert(TrademarkApplication).values(
+                application_number=app_no,
+                created_at=now,
+                **record_values
+            ).on_conflict_do_update(
+                index_elements=["application_number"],
+                set_=record_values
+            )
+            db.execute(stmt)
+            db.commit()
+            app = get_application_by_number(db, app_no)
+            return app, True, None
+
         else:
-            # Check if status transitioned
-            previous_status = app.status
-            if previous_status and previous_status.strip().lower() != new_status.strip().lower():
+            # Standard ORM fallback
+            app = get_application_by_number(db, app_no)
+            status_changed = False
+            prev_status = None
+            if app is None:
+                app = TrademarkApplication(
+                    application_number=app_no,
+                    created_at=now,
+                    **record_values
+                )
+                db.add(app)
                 status_changed = True
-                app.status = new_status
-
-            # Update mutable fields
-            if data.get("Applicant Name"):
-                app.applicant_name = data.get("Applicant Name")
-            if data.get("Filing Date"):
-                app.filing_date = data.get("Filing Date")
-            if data.get("Class"):
-                app.class_number = str(data.get("Class"))
-            if data.get("TM Applied For"):
-                app.tm_applied_for = data.get("TM Applied For")
-            if data.get("TM Type"):
-                app.tm_type = data.get("TM Type")
-            if data.get("Filing Mode"):
-                app.filing_mode = data.get("Filing Mode")
-            if data.get("User Detail"):
-                app.user_detail = data.get("User Detail")
-            if data.get("Publication Details"):
-                app.publication_details = data.get("Publication Details")
-            if data.get("Valid Upto"):
-                app.valid_upto = data.get("Valid Upto")
-
-            if modal_data:
-                app.modal_data = modal_data
-
-            app.last_synced_at = now
-            app.updated_at = now
-
-        db.commit()
-        db.refresh(app)
-        return app, status_changed, previous_status
+            else:
+                prev_status = app.status
+                if prev_status and prev_status.strip().lower() != new_status.strip().lower():
+                    status_changed = True
+                for k, v in record_values.items():
+                    setattr(app, k, v)
+            db.commit()
+            db.refresh(app)
+            return app, status_changed, prev_status
 
     except SQLAlchemyError as e:
         db.rollback()
