@@ -10,8 +10,10 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from parsel import Selector
 
+import json
 from app.config import (
     BASE_URL,
+    COOKIES_FILE,
     DELAY_BETWEEN_STEPS_MIN,
     DELAY_BETWEEN_STEPS_MAX,
     DELAY_REQUEST_JITTER_MIN,
@@ -125,9 +127,21 @@ class TrademarkScraper:
 
     def get_antiforgery_token(self, force: bool = False) -> str:
         """Fetches active AntiforgeryToken from ViewRegistered page with global session caching."""
-        global _global_cached_token
+        global _global_cached_token, _global_search_mode_initialized
         if not force and _global_cached_token:
             return _global_cached_token
+
+        if not force and os.path.exists(COOKIES_FILE):
+            try:
+                with open(COOKIES_FILE, "r", encoding="utf-8") as f:
+                    cdata = json.load(f)
+                    tok = cdata.get("antiforgery_token") or cdata.get("cookies", {}).get("AntiforgeryToken")
+                    if tok:
+                        _global_cached_token = tok
+                        _global_search_mode_initialized = True
+                        return tok
+            except Exception:
+                pass
 
         self.select_search_mode(force=force)
         self._human_delay()
@@ -141,6 +155,7 @@ class TrademarkScraper:
             if token_match:
                 token = token_match.group(1)
                 _global_cached_token = token
+                _global_search_mode_initialized = True
                 return token
         except Exception as e:
             scraper_logger.warning(f"Error fetching AntiforgeryToken from ViewRegistered: {e}")
@@ -176,6 +191,16 @@ class TrademarkScraper:
         global _global_cached_public_key
         if _global_cached_public_key:
             return _global_cached_public_key
+        if os.path.exists(COOKIES_FILE):
+            try:
+                with open(COOKIES_FILE, "r", encoding="utf-8") as f:
+                    cdata = json.load(f)
+                    pk = cdata.get("public_key")
+                    if pk:
+                        _global_cached_public_key = pk
+                        return pk
+            except Exception:
+                pass
         self._ensure_session()
         self._human_delay()
         try:

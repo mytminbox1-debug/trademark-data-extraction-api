@@ -388,10 +388,30 @@ def _authenticate_single_account_worker(
                 except Exception:
                     pass
 
+                antiforgery_token = ""
+                public_key = ""
                 try:
-                    candidate_session.get(f"{BASE_URL}/TradeMarkApplication/ViewRegistered", headers=headers, timeout=req_timeout)
-                except Exception:
-                    pass
+                    r_ereg = candidate_session.get(f"{BASE_URL}/TradeMarkApplication/eregister", headers=headers, timeout=req_timeout)
+                    token_m = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', r_ereg.text)
+                    if token_m:
+                        init_token = token_m.group(1)
+                        h_form = headers.copy()
+                        h_form["Content-Type"] = "application/x-www-form-urlencoded"
+                        candidate_session.post(
+                            f"{BASE_URL}/TradeMarkApplication/ViewRegisterForm",
+                            headers=h_form,
+                            data={'Location': 'National', 'AntiforgeryToken': init_token},
+                            timeout=req_timeout
+                        )
+                    r_view = candidate_session.get(f"{BASE_URL}/TradeMarkApplication/ViewRegistered", headers=headers, timeout=req_timeout)
+                    token_match = re.search(r'name="AntiforgeryToken".*?value="(.*?)"', r_view.text)
+                    if token_match:
+                        antiforgery_token = token_match.group(1)
+                    r_pk = candidate_session.get(f"{BASE_URL}/Crypto/GetPublicKey", headers=headers, timeout=req_timeout)
+                    if r_pk.status_code == 200 and r_pk.text.strip():
+                        public_key = r_pk.text.strip()
+                except Exception as e:
+                    scraper_logger.warning(f"Error pre-warming tokens in auth worker: {e}")
 
                 cookies_dict = candidate_session.cookies.get_dict()
                 if tab_token:
@@ -407,7 +427,9 @@ def _authenticate_single_account_worker(
                     "saved_at": time.time(),
                     "created_at": time.time(),
                     "email": curr_email,
-                    "account_email": curr_email
+                    "account_email": curr_email,
+                    "antiforgery_token": antiforgery_token,
+                    "public_key": public_key
                 }
 
                 temp_file = COOKIES_FILE.with_suffix(".tmp")
@@ -417,8 +439,11 @@ def _authenticate_single_account_worker(
 
                 try:
                     import app.services.scraper_engine as se
-                    se._global_cached_token = None
-                    se._global_cached_public_key = None
+                    if antiforgery_token:
+                        se._global_cached_token = antiforgery_token
+                        se._global_search_mode_initialized = True
+                    if public_key:
+                        se._global_cached_public_key = public_key
                 except Exception:
                     pass
 
@@ -531,6 +556,19 @@ def load_or_refresh_cookies(
                 tab_token = cookie_map.get("TabToken", "") or get_safe_tab_token(session)
                 if tab_token:
                     headers["Tab-Token"] = tab_token
+
+                try:
+                    import app.services.scraper_engine as se
+                    aft = data.get("antiforgery_token")
+                    pk = data.get("public_key")
+                    if aft:
+                        se._global_cached_token = aft
+                        se._global_search_mode_initialized = True
+                    if pk:
+                        se._global_cached_public_key = pk
+                except Exception:
+                    pass
+
                 return session
             except Exception as e:
                 scraper_logger.warning(f"Failed to load cached cookies: {e}")
