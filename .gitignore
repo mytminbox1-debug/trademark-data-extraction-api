@@ -10,6 +10,7 @@ __pycache__/
 # Session cookies
 cookies.json
 standby_cookies.json
+session_history.json
 *.tmp
 
 # Local databases & logs

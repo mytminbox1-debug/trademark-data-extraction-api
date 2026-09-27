@@ -30,6 +30,11 @@ from app.services.auth_service import (
     get_safe_tab_token,
 )
 import app.services.scraper_engine as se
+from app.services.session_tracker import (
+    get_session_metrics,
+    record_session_end,
+    record_session_start,
+)
 
 
 class SessionDaemon:
@@ -133,11 +138,15 @@ class SessionDaemon:
                 "standby_prewarm_threshold_sec": STANDBY_PREWARM_THRESHOLD_SECONDS,
                 "proactive_renewal_sec": PROACTIVE_RENEWAL_SECONDS,
                 "cookie_expire_sec": COOKIE_EXPIRE_SECONDS,
-            }
+            },
+            "lifespan_metrics": get_session_metrics(),
         }
 
     def _ping_session_file(self, filepath: Path) -> bool:
-        """Sends a lightweight GET to verify and keep alive the session in the specified cookie file."""
+        """
+        Sends an authenticated AJAX GetCaptcha check to genuinely verify
+        whether the session is still active on the IP India portal server.
+        """
         if not os.path.exists(filepath):
             return False
         try:
@@ -151,18 +160,33 @@ class SessionDaemon:
             sess.cookies.update(cookies)
             headers = {
                 'User-Agent': ua,
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+                'Accept': 'application/json, text/plain, */*',
+                'X-Requested-With': 'XMLHttpRequest',
+                'Referer': f"{BASE_URL}/TradeMarkApplication/ViewRegistered",
                 'Connection': 'keep-alive',
             }
             if tab_token:
                 headers["Tab-Token"] = tab_token
 
             r = sess.get(
-                f"{BASE_URL}/TradeMarkApplication/ViewRegistered",
+                f"{BASE_URL}/TradeMarkApplication/GetCaptcha",
                 headers=headers,
-                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+                timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT),
+                allow_redirects=False
             )
-            return r.status_code == 200 and ("AntiforgeryToken" in r.text or "TradeMarkApplication" in r.text)
+            # Portal redirects (302) to login if session has expired on server
+            if r.status_code in (301, 302, 401, 403):
+                return False
+
+            if r.status_code == 200:
+                # Must be a valid JSON with a non-empty question
+                try:
+                    res_j = r.json()
+                    return bool(res_j.get("question"))
+                except Exception:
+                    return False
+
+            return False
         except Exception as e:
             scraper_logger.warning(f"[SessionDaemon] Heartbeat ping failed for {filepath.name}: {e}")
             return False
@@ -277,6 +301,7 @@ class SessionDaemon:
                             last_active_ping_time = time.time()
                     else:
                         scraper_logger.info(f"[SessionDaemon] Renewing active session directly (Age: {active_age:.0f}s)...")
+                        record_session_end(reason="PROACTIVE_DIRECT_RENEWAL")
                         load_or_refresh_cookies(session, headers, force_refresh=True)
                         self._prewarm_active_tokens_memory(session, headers)
                         self._last_renew = datetime.now(timezone.utc)
@@ -306,6 +331,7 @@ class SessionDaemon:
                         else:
                             scraper_logger.warning("[SessionDaemon] Active heartbeat dropped. Attempting hot-swap or direct re-auth...")
                             self._active_heartbeat_status = "PORTAL_REJECTED"
+                            record_session_end(reason="HEARTBEAT_DROPPED_PORTAL_TIMEOUT")
                             if standby_valid:
                                 promote_standby_to_active()
                             else:

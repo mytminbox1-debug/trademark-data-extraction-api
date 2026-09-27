@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 from app.services.session_daemon import session_daemon
+from app.services.session_tracker import get_session_metrics
 from app.services.auth_service import (
     invalidate_cookies,
     invalidate_standby_cookies,
@@ -17,6 +18,15 @@ def get_session_status():
     and diagnostic information of the background Session Daemon.
     """
     return session_daemon.get_status()
+
+
+@router.get("/history", summary="Get Session Lifespan History & Durations")
+def get_session_history():
+    """
+    Returns historical tracking data showing how many minutes each past session remained valid,
+    average session lifespan, and termination reasons.
+    """
+    return get_session_metrics()
 
 
 @router.post("/refresh", summary="Force Background Session Renewal")

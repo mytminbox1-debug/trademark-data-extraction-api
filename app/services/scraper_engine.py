@@ -168,16 +168,38 @@ class TrademarkScraper:
         raise ScraperPortalException("Failed to obtain AntiforgeryToken from IP India portal.")
 
     def solve_captcha(self) -> str:
-        """Fetches and solves math/word-based CAPTCHA with auto-retry."""
+        """Fetches and solves math/word-based CAPTCHA with auto-retry and dead-session detection."""
         self._ensure_session()
         for attempt in range(1, 5):
             try:
                 self._human_delay()
+                headers_captcha = self.headers.copy()
+                headers_captcha['Accept'] = 'application/json, text/plain, */*'
+                headers_captcha['X-Requested-With'] = 'XMLHttpRequest'
+                headers_captcha['Referer'] = f"{BASE_URL}/TradeMarkApplication/ViewRegistered"
+
                 res = self.session.get(
                     f"{BASE_URL}/TradeMarkApplication/GetCaptcha",
-                    headers=self.headers,
-                    timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
+                    headers=headers_captcha,
+                    timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT),
+                    allow_redirects=False
                 )
+
+                # Check if portal session expired and redirected or returned HTML login page
+                is_dead_session = (
+                    res.status_code in (301, 302, 401, 403)
+                    or (res.status_code == 200 and not res.text.strip().startswith("{"))
+                )
+
+                if is_dead_session:
+                    scraper_logger.warning("Active session expired on IP India portal (HTML login redirect detected on GetCaptcha).")
+                    from app.services.auth_service import invalidate_cookies, promote_standby_to_active, is_standby_cookie_valid
+                    invalidate_cookies(reason="CAPTCHA_HTML_LOGIN_REDIRECT")
+                    if is_standby_cookie_valid():
+                        promote_standby_to_active()
+                    self._ensure_session(force_refresh=True)
+                    continue
+
                 if res.status_code == 200:
                     question = res.json().get("question", "")
                     if question:
@@ -487,18 +509,26 @@ class TrademarkScraper:
                     f"({type(ex).__name__}: {ex}). Retrying..."
                 )
                 if attempt < max_retries:
-                    from app.services.auth_service import is_cookie_valid, invalidate_cookies
-                    # Only invalidate if cookies file is truly missing/expired or on the very last attempt
-                    if not is_cookie_valid() or attempt == (max_retries - 1):
+                    from app.services.auth_service import is_cookie_valid, invalidate_cookies, is_standby_cookie_valid, promote_standby_to_active
+                    # If Captcha failed or portal session is invalid, immediately invalidate and promote standby/re-auth on Attempt 1
+                    should_renew = (
+                        not is_cookie_valid()
+                        or isinstance(ex, CaptchaSolveException)
+                        or "expired session" in str(ex).lower()
+                        or attempt == (max_retries - 1)
+                    )
+                    if should_renew:
                         try:
-                            invalidate_cookies()
+                            invalidate_cookies(reason=f"RETRY_ERROR_{type(ex).__name__}")
+                            if is_standby_cookie_valid():
+                                promote_standby_to_active()
                             self._ensure_session(force_refresh=True)
                         except Exception as auth_err:
                             scraper_logger.warning(f"Re-auth attempt notice: {auth_err}")
                     else:
                         # Existing session is intact - simply wait a moment and retry captcha cleanly
                         self._ensure_session(force_refresh=False)
-                    time.sleep(0.6 * attempt)
+                    time.sleep(0.5 * attempt)
 
         if isinstance(last_exception, (ScraperPortalException, CaptchaSolveException)):
             raise last_exception

@@ -36,6 +36,7 @@ MOBILE = os.getenv("MOBILE", "").strip("\"' \t\r\n")
 
 COOKIES_FILE = PROJECT_ROOT / "cookies.json"
 STANDBY_COOKIES_FILE = PROJECT_ROOT / "standby_cookies.json"
+SESSION_HISTORY_FILE = PROJECT_ROOT / "session_history.json"
 
 # Session & Cookie Expiry Settings (in seconds)
 COOKIE_EXPIRE_SECONDS = 25 * 60  # 25 minutes

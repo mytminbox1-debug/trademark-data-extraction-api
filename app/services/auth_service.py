@@ -27,6 +27,7 @@ from app.exceptions import (
     PortalRateLimitException,
 )
 from app.services.captcha_crypto import solve_math_captcha
+from app.services.session_tracker import record_session_start, record_session_end
 
 _auth_lock = threading.Lock()
 _save_lock = threading.Lock()
@@ -168,10 +169,16 @@ def get_otp_from_gmail(
 
                     body = msg.text or msg.html or ""
                     full_text = f"{msg.subject} {body}"
-                    otp_match = re.search(r"\b\d{4,8}\b", full_text)
+                    # Priority 1: 6-digit OTP near keyword 'otp' or 'code'
+                    m_kw = re.search(r"(?:otp|code|verification|password|one\s*time)\D{0,20}(\b\d{6}\b)", full_text, re.IGNORECASE)
+                    if m_kw:
+                        otp_code = m_kw.group(1)
+                    else:
+                        # Priority 2: Standalone 6-digit number
+                        m_num = re.search(r"\b\d{6}\b", full_text)
+                        otp_code = m_num.group() if m_num else None
 
-                    if otp_match:
-                        otp_code = otp_match.group()
+                    if otp_code:
                         scraper_logger.info(f"Fresh OTP Auto-Fetched from Gmail ({clean_email}): {otp_code}")
                         return otp_code
         except Exception as e:
@@ -182,12 +189,13 @@ def get_otp_from_gmail(
     return ""
 
 
-def invalidate_cookies():
-    """Removes cached cookies.json to force fresh authentication."""
+def invalidate_cookies(reason: str = "EXPIRED"):
+    """Removes cached cookies.json to force fresh authentication and records session lifespan."""
     try:
+        record_session_end(reason=reason)
         if os.path.exists(COOKIES_FILE):
             os.remove(COOKIES_FILE)
-            scraper_logger.info("Invalidated cached active session cookies.")
+            scraper_logger.info(f"Invalidated cached active session cookies (Reason: {reason}).")
         try:
             import app.services.scraper_engine as se
             se.reset_global_cache()
@@ -520,6 +528,7 @@ def _authenticate_single_account_worker(
                 # Only update global RAM caches immediately if saving active session
                 if not is_standby:
                     try:
+                        record_session_start(curr_email, saved_at=cookies_data["saved_at"])
                         import app.services.scraper_engine as se
                         if antiforgery_token:
                             se._global_cached_token = antiforgery_token
@@ -583,11 +592,17 @@ def promote_standby_to_active() -> bool:
 
             email_promoted = standby_data.get("email") or standby_data.get("account_email") or "unknown"
 
+            # Record end of previous active session before swapping
+            record_session_end(reason="PROACTIVE_HOT_SWAP")
+
             # Atomic swap to active cookies
             temp_file = COOKIES_FILE.with_suffix(".tmp")
             with open(temp_file, "w", encoding="utf-8") as fp:
                 json.dump(standby_data, fp, ensure_ascii=False, indent=4)
             os.replace(temp_file, COOKIES_FILE)
+
+            # Record start of the newly promoted active session
+            record_session_start(email_promoted, saved_at=saved_at)
 
             # Remove standby file as it has now become active
             invalidate_standby_cookies()
