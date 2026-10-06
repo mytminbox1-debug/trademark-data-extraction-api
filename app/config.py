@@ -38,6 +38,10 @@ COOKIES_FILE = PROJECT_ROOT / "cookies.json"
 STANDBY_COOKIES_FILE = PROJECT_ROOT / "standby_cookies.json"
 SESSION_HISTORY_FILE = PROJECT_ROOT / "session_history.json"
 
+# API Security Keys (X-API-Key Header or api_key query param)
+API_SECRET_KEY = os.getenv("API_SECRET_KEY", os.getenv("API_KEY", "tm_live_secret_key")).strip("\"' \t\r\n")
+API_KEYS_RAW = os.getenv("API_KEYS", "").strip("\"' \t\r\n")
+
 # Session & Cookie Expiry Settings (in seconds)
 COOKIE_EXPIRE_SECONDS = 25 * 60  # 25 minutes
 STANDBY_PREWARM_THRESHOLD_SECONDS = int(os.getenv("STANDBY_PREWARM_THRESHOLD_SECONDS", str(18 * 60)))  # 18 minutes

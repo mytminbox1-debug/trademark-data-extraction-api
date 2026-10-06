@@ -79,3 +79,9 @@ class BatchJobNotFoundException(TrademarkApiException):
     status_code = 404
     error_code = "BATCH_JOB_NOT_FOUND"
     message = "The requested bulk extraction job was not found."
+
+
+class UnauthorizedException(TrademarkApiException):
+    status_code = 401
+    error_code = "UNAUTHORIZED"
+    message = "Invalid or missing API Key. Please provide a valid 'X-API-Key' header or 'api_key' query parameter."
