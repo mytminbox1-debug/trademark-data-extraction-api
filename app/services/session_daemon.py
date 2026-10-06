@@ -133,6 +133,18 @@ class SessionDaemon:
             "last_renew_at": self._last_renew.isoformat() if self._last_renew else None,
             "last_swap_at": self._last_swap.isoformat() if self._last_swap else None,
             "cached_tokens_ready": bool(se._global_cached_token and se._global_cached_public_key),
+            "account_pool": {
+                "total_configured": len(get_all_auth_accounts()),
+                "accounts": [
+                    {
+                        "id": a["id"],
+                        "email": a["email"],
+                        "cooldown_remaining_sec": a["cooldown_remaining_sec"],
+                        "ready": a["cooldown_remaining_sec"] == 0
+                    }
+                    for a in get_all_auth_accounts()
+                ]
+            },
             "timing_thresholds": {
                 "heartbeat_interval_sec": HEARTBEAT_INTERVAL_SECONDS,
                 "standby_prewarm_threshold_sec": STANDBY_PREWARM_THRESHOLD_SECONDS,
@@ -302,8 +314,8 @@ class SessionDaemon:
                             last_active_ping_time = time.time()
                     else:
                         scraper_logger.info(f"[SessionDaemon] Renewing active session directly (Age: {active_age:.0f}s)...")
-                        record_session_end(reason="PROACTIVE_DIRECT_RENEWAL")
                         load_or_refresh_cookies(session, headers, force_refresh=True)
+                        record_session_end(reason="PROACTIVE_DIRECT_RENEWAL")
                         self._prewarm_active_tokens_memory(session, headers)
                         self._last_renew = datetime.now(timezone.utc)
                         last_active_ping_time = time.time()

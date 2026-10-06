@@ -47,10 +47,24 @@ def get_safe_tab_token(session: requests.Session) -> str:
     return ""
 
 
+def _get_env_val_flexible(candidate_keys: List[str]) -> str:
+    """Finds first non-empty environment variable matching any candidate key (case-insensitive)."""
+    for k in candidate_keys:
+        val = os.getenv(k)
+        if val is not None and str(val).strip():
+            return str(val).strip().strip("\"' \t\r\n")
+        # Case-insensitive fallback
+        for env_k, env_v in os.environ.items():
+            if env_k.strip().upper() == k.strip().upper() and env_v is not None and str(env_v).strip():
+                return str(env_v).strip().strip("\"' \t\r\n")
+    return ""
+
+
 def get_all_auth_accounts() -> List[Dict[str, Any]]:
     """
-    Retrieves list of active Gmail auth configurations from .env.
-    Supports multi-account setup (EMAIL, EMAIL_1, EMAIL_2, ..., EMAIL_10).
+    Retrieves list of active Gmail auth configurations from .env and environment variables.
+    Supports multi-account setup (EMAIL, EMAIL_1, EMAIL_2, ..., EMAIL_15).
+    Accepts various passcode aliases: APP_PASSWORD, APP_PASSCODE, PASSCODE, PASSWORD.
     Sorted by Least-Recently-Used (LRU) and cooldown to guarantee fair rotation.
     Dynamically hot-reloads .env on every call so live updates apply instantly without server restart.
     """
@@ -64,20 +78,41 @@ def get_all_auth_accounts() -> List[Dict[str, Any]]:
     seen_emails = set()
     now = datetime.now(timezone.utc)
 
-    # Dynamic pool supporting EMAIL, EMAIL_1 .. EMAIL_10
-    env_pairs = [
-        (os.getenv("EMAIL", ""), os.getenv("APP_PASSWORD", ""), os.getenv("MOBILE", ""))
-    ]
-    for i in range(1, 11):
-        env_pairs.append((
-            os.getenv(f"EMAIL_{i}", ""),
-            os.getenv(f"APP_PASSWORD_{i}", ""),
-            os.getenv(f"MOBILE_{i}", "")
-        ))
+    # Indices to check: 0 (primary EMAIL), then 1 through 15
+    indices_to_check = [None] + list(range(1, 16))
 
-    for em, pw, mob in env_pairs:
+    for idx in indices_to_check:
+        if idx is None:
+            email_keys = ["EMAIL", "GMAIL", "MAIL"]
+            pw_keys = ["APP_PASSWORD", "APP_PASSCODE", "PASSCODE", "PASSWORD", "APP_PASS", "PASS"]
+            mob_keys = ["MOBILE", "PHONE"]
+            display_label = "Account 1 (Primary)"
+        else:
+            email_keys = [f"EMAIL_{idx}", f"EMAIL{idx}", f"GMAIL_{idx}", f"GMAIL{idx}", f"MAIL_{idx}"]
+            pw_keys = [
+                f"APP_PASSWORD_{idx}", f"APP_PASSWORD{idx}",
+                f"APP_PASSCODE_{idx}", f"APP_PASSCODE{idx}",
+                f"PASSCODE_{idx}", f"PASSCODE{idx}",
+                f"PASSWORD_{idx}", f"PASSWORD{idx}",
+                f"APP_PASS_{idx}", f"APP_PASS{idx}",
+                f"PASS_{idx}", f"PASS{idx}"
+            ]
+            mob_keys = [f"MOBILE_{idx}", f"MOBILE{idx}", f"PHONE_{idx}"]
+            display_label = f"Account {idx}"
+
+        em = _get_env_val_flexible(email_keys)
+        pw = _get_env_val_flexible(pw_keys)
+        mob = _get_env_val_flexible(mob_keys)
+
         clean_e = em.strip().lower()
-        if clean_e and pw.strip() and clean_e not in seen_emails:
+        if clean_e and clean_e not in seen_emails:
+            if not pw:
+                scraper_logger.warning(
+                    f"[AuthPool] {display_label} has email '{em}' set in environment, but password/passcode is EMPTY or MISSING! "
+                    f"Checked variables: {pw_keys}. Account skipped."
+                )
+                continue
+
             seen_emails.add(clean_e)
             cooldown_until = _account_cooldowns.get(clean_e)
             cooldown_sec = 0
