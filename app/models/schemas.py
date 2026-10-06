@@ -49,3 +49,18 @@ class TrademarkDetailResponse(BaseModel):
     Valid_Upto: Optional[str] = None
     Status: str
 
+
+# ---------------------------------------------------------------------------
+# 3. Bulk Extraction Response Schema
+# ---------------------------------------------------------------------------
+
+class BulkExtractionResponse(BaseModel):
+    success: bool = True
+    filename: Optional[str] = None
+    total_found: int
+    total_processed: int
+    successful_count: int
+    failed_count: int
+    data: list[Any]
+    errors: list[Dict[str, Any]] = []
+
