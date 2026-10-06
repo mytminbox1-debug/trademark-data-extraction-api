@@ -194,16 +194,17 @@ class SessionDaemon:
     def trigger_standby_prewarm(self, force: bool = False) -> bool:
         """
         Launches background pre-warming of the standby session using an alternating account.
-        Throttles pre-warm attempts by at least 90s to avoid hammering accounts on cooldown.
+        Throttles pre-warm attempts by 30s to avoid hammering accounts on active cooldown while
+        ensuring fast retries before session expiration.
         """
-        if not force and (time.time() - self._last_prewarm_attempt_time < 90):
+        if not force and (time.time() - self._last_prewarm_attempt_time < 30):
             return False
 
         if self._is_prewarming and not force:
             return False
 
         with self._prewarm_lock:
-            if not force and (time.time() - self._last_prewarm_attempt_time < 90):
+            if not force and (time.time() - self._last_prewarm_attempt_time < 30):
                 return False
             if self._is_prewarming and not force:
                 return False

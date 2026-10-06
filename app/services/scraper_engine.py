@@ -213,14 +213,14 @@ class TrademarkScraper:
 
     def get_public_key(self) -> str:
         global _global_cached_public_key
-        if _global_cached_public_key:
+        if _global_cached_public_key and not _global_cached_public_key.startswith("<") and "html" not in _global_cached_public_key.lower():
             return _global_cached_public_key
         if os.path.exists(COOKIES_FILE):
             try:
                 with open(COOKIES_FILE, "r", encoding="utf-8") as f:
                     cdata = json.load(f)
                     pk = cdata.get("public_key")
-                    if pk:
+                    if pk and not pk.startswith("<") and "html" not in pk.lower():
                         _global_cached_public_key = pk
                         return pk
             except Exception:
@@ -234,11 +234,16 @@ class TrademarkScraper:
                 timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT)
             )
             key = res.text.strip()
-            if key:
+            if key and not key.startswith("<") and "html" not in key.lower():
                 _global_cached_public_key = key
                 return key
-            raise ScraperPortalException("PublicKey missing in portal response.")
+            # HTML returned -> session was dropped by portal
+            _global_cached_public_key = None
+            raise ScraperPortalException("Portal session dropped (Received HTML redirect instead of RSA PublicKey).")
+        except ScraperPortalException:
+            raise
         except Exception as e:
+            _global_cached_public_key = None
             raise ScraperPortalException(f"Failed to fetch RSA PublicKey: {str(e)}")
 
     def validate_captcha(self, captcha_answer: str, public_key: str) -> bool:
@@ -510,23 +515,27 @@ class TrademarkScraper:
                 )
                 if attempt < max_retries:
                     from app.services.auth_service import is_cookie_valid, invalidate_cookies, is_standby_cookie_valid, promote_standby_to_active
-                    # If Captcha failed or portal session is invalid, immediately invalidate and promote standby/re-auth on Attempt 1
-                    should_renew = (
+                    
+                    is_session_expired = (
                         not is_cookie_valid()
-                        or isinstance(ex, CaptchaSolveException)
                         or "expired session" in str(ex).lower()
-                        or attempt == (max_retries - 1)
+                        or "session dropped" in str(ex).lower()
                     )
-                    if should_renew:
-                        try:
-                            invalidate_cookies(reason=f"RETRY_ERROR_{type(ex).__name__}")
-                            if is_standby_cookie_valid():
-                                promote_standby_to_active()
-                            self._ensure_session(force_refresh=True)
-                        except Exception as auth_err:
-                            scraper_logger.warning(f"Re-auth attempt notice: {auth_err}")
+
+                    if is_session_expired:
+                        if is_standby_cookie_valid():
+                            scraper_logger.info(f"[Scraper Retry] Session dropped. Hot-swapping to ready Standby session immediately (0ms)...")
+                            promote_standby_to_active()
+                            self._ensure_session(force_refresh=False)
+                        else:
+                            try:
+                                invalidate_cookies(reason=f"RETRY_ERROR_{type(ex).__name__}")
+                                self._ensure_session(force_refresh=True)
+                            except Exception as auth_err:
+                                scraper_logger.warning(f"Re-auth attempt notice: {auth_err}")
                     else:
-                        # Existing session is intact - simply wait a moment and retry captcha cleanly
+                        # Existing session is intact (e.g. math CAPTCHA glitch or transient network error)
+                        # Do NOT destroy cookies.json! Simply retry with the existing active session.
                         self._ensure_session(force_refresh=False)
                     time.sleep(0.5 * attempt)
 

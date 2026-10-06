@@ -11,6 +11,7 @@ from imap_tools import MailBox, AND
 from sqlalchemy import select
 
 from app.config import (
+    PROJECT_ROOT,
     BASE_URL,
     COOKIES_FILE,
     STANDBY_COOKIES_FILE,
@@ -51,7 +52,14 @@ def get_all_auth_accounts() -> List[Dict[str, Any]]:
     Retrieves list of active Gmail auth configurations from .env.
     Supports multi-account setup (EMAIL, EMAIL_1, EMAIL_2, ..., EMAIL_10).
     Sorted by Least-Recently-Used (LRU) and cooldown to guarantee fair rotation.
+    Dynamically hot-reloads .env on every call so live updates apply instantly without server restart.
     """
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=True)
+    except Exception:
+        pass
+
     accounts = []
     seen_emails = set()
     now = datetime.now(timezone.utc)
@@ -497,7 +505,9 @@ def _authenticate_single_account_worker(
                         antiforgery_token = token_match.group(1)
                     r_pk = candidate_session.get(f"{BASE_URL}/Crypto/GetPublicKey", headers=headers, timeout=req_timeout)
                     if r_pk.status_code == 200 and r_pk.text.strip():
-                        public_key = r_pk.text.strip()
+                        cand_pk = r_pk.text.strip()
+                        if not cand_pk.startswith("<") and "html" not in cand_pk.lower():
+                            public_key = cand_pk
                 except Exception as e:
                     scraper_logger.warning(f"Error pre-warming tokens in auth worker: {e}")
 
@@ -653,23 +663,24 @@ def login(session: requests.Session, retry_count: int = 0, max_retries: int = 5)
         if not ready_accounts:
             min_wait = min(a["cooldown_remaining_sec"] for a in accounts)
             min_wait = max(min_wait, 3)
-            if retry_count >= max_retries:
+            # Fail fast if cooldown wait is excessively long to prevent hanging live API requests
+            if min_wait > 25 or retry_count >= max_retries:
                 raise PortalRateLimitException(f"All {len(accounts)} Gmail accounts in pool are in IP India cooldown ({min_wait}s remaining).")
 
             scraper_logger.info(f"All accounts in cooldown. Waiting {min_wait + 2}s for cooldown to expire...")
             time.sleep(min_wait + 2)
             return login(session, retry_count=retry_count + 1, max_retries=max_retries)
 
-        # Single account fallback
-        if len(ready_accounts) == 1:
+        # Single account fallback (Only race if at least 3 ready accounts exist, keeping reserve accounts unburned)
+        if len(ready_accounts) <= 2:
             stop_evt = threading.Event()
             res = _authenticate_single_account_worker(ready_accounts[0], stop_evt)
             if res:
                 return res
             if retry_count < max_retries:
-                time.sleep(3)
+                time.sleep(2)
                 return login(session, retry_count=retry_count + 1, max_retries=max_retries)
-            raise AuthenticationFailedException("Single account failed to authenticate.")
+            raise AuthenticationFailedException("Candidate account failed to authenticate.")
 
         # Dual-Race Pair (Top 2 ready accounts race simultaneously, rest stay in reserve)
         racing_accounts = ready_accounts[:2]
