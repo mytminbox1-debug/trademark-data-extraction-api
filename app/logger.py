@@ -16,6 +16,11 @@ def setup_logger(name: str = "API", level: int = logging.INFO) -> logging.Logger
         formatter = logging.Formatter(LOG_FORMAT, datefmt=DATE_FORMAT)
 
         # Console Stream Handler (UTF-8 safe)
+        if hasattr(sys.stdout, "reconfigure"):
+            try:
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
         console_handler = logging.StreamHandler(sys.stdout)
         console_handler.setLevel(level)
         console_handler.setFormatter(formatter)
