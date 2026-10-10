@@ -100,7 +100,7 @@ class TrademarkScraper:
             return True
         for attempt in range(1, 4):
             try:
-                self._ensure_session(force_refresh=(force and attempt == 1))
+                self._ensure_session(force_refresh=False)
                 self._human_delay()
                 res_ereg = self.session.get(
                     f"{BASE_URL}/TradeMarkApplication/eregister",

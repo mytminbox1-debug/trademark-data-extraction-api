@@ -31,8 +31,8 @@ from app.exceptions import (
 from app.services.captcha_crypto import solve_math_captcha
 from app.services.session_tracker import record_session_start, record_session_end
 
-_auth_lock = threading.Lock()
-_save_lock = threading.Lock()
+_auth_lock = threading.RLock()
+_save_lock = threading.RLock()
 _account_cooldowns: Dict[str, datetime] = {}
 _account_last_used: Dict[str, datetime] = {}
 _last_active_email: Optional[str] = None
@@ -748,25 +748,20 @@ def promote_standby_to_active() -> bool:
             # Remove standby file as it has now become active
             invalidate_standby_cookies()
 
-            # Hot-reload in-memory caches and re-initialize National search mode on the new session
+            # Hot-reload in-memory caches on the newly promoted session (0ms instant transition)
             try:
                 import app.services.scraper_engine as se
                 se.reset_global_cache()
 
-                # Verify and initialize National mode on IP India with the newly promoted session
-                active_sess = requests.Session()
-                active_sess.cookies.update(standby_data.get("cookies", {}))
-                sc_inst = se.TrademarkScraper(session=active_sess)
-                sc_inst.select_search_mode(force=True)
-
-                aft = sc_inst.get_antiforgery_token(force=False) or standby_data.get("antiforgery_token")
-                pk = sc_inst.get_public_key() or standby_data.get("public_key")
+                aft = standby_data.get("antiforgery_token")
+                pk = standby_data.get("public_key")
                 if aft:
                     se._global_cached_token = aft
+                    se._global_search_mode_initialized = True
                 if pk:
                     se._global_cached_public_key = pk
             except Exception as e:
-                scraper_logger.warning(f"Notice re-initializing search mode on promoted standby: {e}")
+                scraper_logger.warning(f"Notice re-initializing token cache on promoted standby: {e}")
 
             scraper_logger.info(f"⚡ [HOT-SWAP] Successfully promoted Standby Session ('{email_promoted}') to ACTIVE with 0ms downtime!")
             try:
