@@ -47,6 +47,31 @@ def get_safe_tab_token(session: requests.Session) -> str:
     return ""
 
 
+def logout_portal_session(cookie_dict: Optional[dict] = None, user_agent: Optional[str] = None):
+    """Sends graceful logout requests to IP India portal to clear server-side session state and prevent 90s lockouts."""
+    if not cookie_dict:
+        return
+    try:
+        sess = requests.Session()
+        sess.cookies.update(cookie_dict)
+        ua = user_agent or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        headers = {
+            'User-Agent': ua,
+            'Connection': 'close',
+        }
+        tab_token = cookie_dict.get("TabToken", "")
+        if tab_token:
+            headers["Tab-Token"] = tab_token
+
+        for ep in ["/Home/Logout", "/TradeMarkApplication/Logout"]:
+            try:
+                sess.get(f"{BASE_URL}{ep}", headers=headers, timeout=(3, 5), allow_redirects=False)
+            except Exception:
+                pass
+    except Exception as e:
+        scraper_logger.debug(f"Logout notice: {e}")
+
+
 def _get_env_val_flexible(candidate_keys: List[str]) -> str:
     """Finds first non-empty environment variable matching any candidate key (case-insensitive)."""
     for k in candidate_keys:
@@ -225,7 +250,15 @@ def get_otp_from_gmail(
                         scraper_logger.info(f"Fresh OTP Auto-Fetched from Gmail ({clean_email}): {otp_code}")
                         return otp_code
         except Exception as e:
-            scraper_logger.warning(f"Gmail IMAP probe error ({clean_email}): {e}")
+            err_str = str(e)
+            scraper_logger.warning(f"Gmail IMAP probe error ({clean_email}): {err_str}")
+            if "AUTHENTICATIONFAILED" in err_str or "Invalid credentials" in err_str:
+                scraper_logger.error(
+                    f"[AuthPool] Invalid Gmail credentials for '{clean_email}'! "
+                    f"Putting on 1-hour cooldown and failing fast."
+                )
+                mark_account_cooldown(clean_email, 3600)
+                return ""
 
         time.sleep(1.5)
 
@@ -237,6 +270,16 @@ def invalidate_cookies(reason: str = "EXPIRED"):
     try:
         record_session_end(reason=reason)
         if os.path.exists(COOKIES_FILE):
+            try:
+                with open(COOKIES_FILE, "r", encoding="utf-8") as f:
+                    old_cdata = json.load(f)
+                threading.Thread(
+                    target=logout_portal_session,
+                    args=(old_cdata.get("cookies", {}), old_cdata.get("user_agent")),
+                    daemon=True
+                ).start()
+            except Exception:
+                pass
             os.remove(COOKIES_FILE)
             scraper_logger.info(f"Invalidated cached active session cookies (Reason: {reason}).")
         try:
@@ -640,6 +683,19 @@ def promote_standby_to_active() -> bool:
             # Record end of previous active session before swapping
             record_session_end(reason="PROACTIVE_HOT_SWAP")
 
+            # Perform graceful logout for previous active session so it doesn't get locked out on portal
+            if os.path.exists(COOKIES_FILE):
+                try:
+                    with open(COOKIES_FILE, "r", encoding="utf-8") as f_prev:
+                        prev_data = json.load(f_prev)
+                    threading.Thread(
+                        target=logout_portal_session,
+                        args=(prev_data.get("cookies", {}), prev_data.get("user_agent")),
+                        daemon=True
+                    ).start()
+                except Exception:
+                    pass
+
             # Atomic swap to active cookies
             temp_file = COOKIES_FILE.with_suffix(".tmp")
             with open(temp_file, "w", encoding="utf-8") as fp:
@@ -652,18 +708,25 @@ def promote_standby_to_active() -> bool:
             # Remove standby file as it has now become active
             invalidate_standby_cookies()
 
-            # Hot-reload in-memory caches instantly
+            # Hot-reload in-memory caches and re-initialize National search mode on the new session
             try:
                 import app.services.scraper_engine as se
-                aft = standby_data.get("antiforgery_token")
-                pk = standby_data.get("public_key")
+                se.reset_global_cache()
+
+                # Verify and initialize National mode on IP India with the newly promoted session
+                active_sess = requests.Session()
+                active_sess.cookies.update(standby_data.get("cookies", {}))
+                sc_inst = se.TrademarkScraper(session=active_sess)
+                sc_inst.select_search_mode(force=True)
+
+                aft = sc_inst.get_antiforgery_token(force=False) or standby_data.get("antiforgery_token")
+                pk = sc_inst.get_public_key() or standby_data.get("public_key")
                 if aft:
                     se._global_cached_token = aft
-                    se._global_search_mode_initialized = True
                 if pk:
                     se._global_cached_public_key = pk
-            except Exception:
-                pass
+            except Exception as e:
+                scraper_logger.warning(f"Notice re-initializing search mode on promoted standby: {e}")
 
             scraper_logger.info(f"⚡ [HOT-SWAP] Successfully promoted Standby Session ('{email_promoted}') to ACTIVE with 0ms downtime!")
             try:
@@ -770,32 +833,38 @@ def load_or_refresh_cookies(
     Thread-safe with double-check locking.
     """
     with _auth_lock:
-        if not force_refresh and is_cookie_valid():
+        # Double-check lock: Even if force_refresh is True, if another thread literally JUST refreshed
+        # the session (within last 25 seconds) and cookies are valid, reuse it to avoid duplicate race storms!
+        if os.path.exists(COOKIES_FILE):
             try:
                 with open(COOKIES_FILE, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                cookie_map = data.get("cookies", {})
-                session.cookies.update(cookie_map)
-                ua = data.get("user_agent")
-                if ua:
-                    headers["User-Agent"] = ua
-                tab_token = cookie_map.get("TabToken", "") or get_safe_tab_token(session)
-                if tab_token:
-                    headers["Tab-Token"] = tab_token
+                    cdata = json.load(f)
+                saved_at = cdata.get("saved_at") or cdata.get("created_at") or 0
+                cookie_age = time.time() - saved_at
 
-                try:
-                    import app.services.scraper_engine as se
-                    aft = data.get("antiforgery_token")
-                    pk = data.get("public_key")
-                    if aft:
-                        se._global_cached_token = aft
-                        se._global_search_mode_initialized = True
-                    if pk:
-                        se._global_cached_public_key = pk
-                except Exception:
-                    pass
+                if is_cookie_valid() and (not force_refresh or cookie_age < 25.0):
+                    cookie_map = cdata.get("cookies", {})
+                    session.cookies.update(cookie_map)
+                    ua = cdata.get("user_agent")
+                    if ua:
+                        headers["User-Agent"] = ua
+                    tab_token = cookie_map.get("TabToken", "") or get_safe_tab_token(session)
+                    if tab_token:
+                        headers["Tab-Token"] = tab_token
 
-                return session
+                    try:
+                        import app.services.scraper_engine as se
+                        aft = cdata.get("antiforgery_token")
+                        pk = cdata.get("public_key")
+                        if aft:
+                            se._global_cached_token = aft
+                            se._global_search_mode_initialized = True
+                        if pk:
+                            se._global_cached_public_key = pk
+                    except Exception:
+                        pass
+
+                    return session
             except Exception as e:
                 scraper_logger.warning(f"Failed to load cached cookies: {e}")
 

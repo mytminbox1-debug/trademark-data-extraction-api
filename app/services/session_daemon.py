@@ -22,6 +22,7 @@ from app.logger import scraper_logger
 from app.services.auth_service import (
     is_cookie_valid,
     is_standby_cookie_valid,
+    invalidate_standby_cookies,
     load_or_refresh_cookies,
     authenticate_standby_account,
     promote_standby_to_active,
@@ -297,18 +298,28 @@ class SessionDaemon:
                     if standby_valid:
                         scraper_logger.info(
                             f"[SessionDaemon] Active session reached threshold ({active_age:.0f}s). "
-                            f"Performing instant 0ms swap to Standby session..."
+                            f"Verifying and promoting Standby session..."
                         )
-                        promoted = promote_standby_to_active()
-                        if promoted:
-                            self._last_swap = datetime.now(timezone.utc)
-                            self._last_renew = datetime.now(timezone.utc)
-                            self._active_heartbeat_status = "HEALTHY"
-                            self._standby_status = "IDLE"
-                            last_active_ping_time = time.time()
-                            scraper_logger.info("[SessionDaemon] 0ms Hot-Swap completed successfully!")
+                        # Pre-swap health check: verify standby session genuinely responds on IP India
+                        standby_alive = self._ping_session_file(STANDBY_COOKIES_FILE)
+                        if standby_alive:
+                            promoted = promote_standby_to_active()
+                            if promoted:
+                                self._last_swap = datetime.now(timezone.utc)
+                                self._last_renew = datetime.now(timezone.utc)
+                                self._active_heartbeat_status = "HEALTHY"
+                                self._standby_status = "IDLE"
+                                last_active_ping_time = time.time()
+                                scraper_logger.info("[SessionDaemon] 0ms Hot-Swap completed successfully!")
+                            else:
+                                scraper_logger.warning("[SessionDaemon] Standby promotion failed. Falling back to direct re-auth...")
+                                load_or_refresh_cookies(session, headers, force_refresh=True)
+                                self._prewarm_active_tokens_memory(session, headers)
+                                self._last_renew = datetime.now(timezone.utc)
+                                last_active_ping_time = time.time()
                         else:
-                            scraper_logger.warning("[SessionDaemon] Standby promotion failed. Falling back to direct re-auth...")
+                            scraper_logger.warning("[SessionDaemon] Standby session ping failed before promotion! Invalidating standby & renewing directly...")
+                            invalidate_standby_cookies()
                             load_or_refresh_cookies(session, headers, force_refresh=True)
                             self._prewarm_active_tokens_memory(session, headers)
                             self._last_renew = datetime.now(timezone.utc)
@@ -346,9 +357,11 @@ class SessionDaemon:
                             scraper_logger.warning("[SessionDaemon] Active heartbeat dropped. Attempting hot-swap or direct re-auth...")
                             self._active_heartbeat_status = "PORTAL_REJECTED"
                             record_session_end(reason="HEARTBEAT_DROPPED_PORTAL_TIMEOUT")
-                            if standby_valid:
+                            standby_alive = standby_valid and self._ping_session_file(STANDBY_COOKIES_FILE)
+                            if standby_alive:
                                 promote_standby_to_active()
                             else:
+                                invalidate_standby_cookies()
                                 load_or_refresh_cookies(session, headers, force_refresh=True)
                                 self._prewarm_active_tokens_memory(session, headers)
                             self._last_renew = datetime.now(timezone.utc)
@@ -365,7 +378,8 @@ class SessionDaemon:
                         self._standby_heartbeat_status = "HEALTHY"
                     else:
                         self._standby_heartbeat_status = "PORTAL_REJECTED"
-                        scraper_logger.warning("[SessionDaemon] Standby heartbeat dropped. Re-triggering standby pre-warm...")
+                        scraper_logger.warning("[SessionDaemon] Standby heartbeat dropped. Invalidating standby & re-triggering pre-warm...")
+                        invalidate_standby_cookies()
                         self.trigger_standby_prewarm(force=True)
                     last_standby_ping_time = time.time()
 
