@@ -2,6 +2,7 @@ import os
 import re
 import time
 import json
+import random
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
@@ -34,6 +35,7 @@ _auth_lock = threading.Lock()
 _save_lock = threading.Lock()
 _account_cooldowns: Dict[str, datetime] = {}
 _account_last_used: Dict[str, datetime] = {}
+_last_active_email: Optional[str] = None
 
 
 def get_safe_tab_token(session: requests.Session) -> str:
@@ -351,33 +353,61 @@ def get_standby_session_info() -> Dict[str, Any]:
 
 def get_next_rotating_account(exclude_email: Optional[str] = None) -> Optional[dict]:
     """
-    Selects the next best account from the pool for standby pre-warming,
-    explicitly alternating away from exclude_email (the currently active email)
-    and strictly ignoring accounts on daily limit or long cooldowns (>60s).
+    Selects the next rotating account from the pool for standby pre-warming.
+    1. Strictly excludes the currently active / last logged-in email.
+    2. Rotates evenly across all configured accounts by prioritizing the least-recently-used (LRU) tier.
+    3. Randomly picks an account from the least-recently-used pool so that selection is randomized
+       while preventing any single account from being repeatedly targeted.
     """
     accounts = get_all_auth_accounts()
     if not accounts:
         return None
 
-    clean_exclude = (exclude_email or "").strip().lower()
+    # Determine exclude email: explicit parameter, active cookies file, or in-memory tracker
+    active_info = get_active_session_info()
+    active_email_from_file = active_info.get("email") or active_info.get("account_email") or ""
+    clean_exclude = (exclude_email or active_email_from_file or _last_active_email or "").strip().lower()
 
-    # First priority: accounts that are not the current active email and have 0 cooldown
-    alternating_ready = [
+    # Step 1: Filter candidate accounts that are NOT the last/active email and have 0 cooldown
+    ready_candidates = [
         a for a in accounts
         if a["email"].lower() != clean_exclude and a["cooldown_remaining_sec"] == 0
     ]
-    if alternating_ready:
-        return alternating_ready[0]
 
-    # Second priority: any account not the current email ONLY IF cooldown is minor (<= 60s)
-    alternating_minor_cooldown = [
+    if ready_candidates:
+        # Sort by oldest last_used_at first (LRU)
+        ready_candidates.sort(key=lambda a: a["last_used_at"])
+
+        # Group the least-recently-used tier (accounts within 10 minutes of the oldest usage)
+        min_used_dt = ready_candidates[0]["last_used_at"]
+        tier_pool = [
+            a for a in ready_candidates
+            if (a["last_used_at"] - min_used_dt).total_seconds() <= 600
+        ]
+
+        # Randomly choose an account from this tier pool so it distributes evenly across all accounts
+        chosen = random.choice(tier_pool if tier_pool else ready_candidates)
+        scraper_logger.info(
+            f"[AuthRotation] Selected account '{chosen['email']}' randomly from {len(tier_pool)} least-recently-used candidate(s) "
+            f"(Excluded active email: '{clean_exclude}')."
+        )
+        return chosen
+
+    # Step 2: Fallback if all alternate accounts have minor cooldown (<= 60s)
+    minor_cooldown_candidates = [
         a for a in accounts
         if a["email"].lower() != clean_exclude and a["cooldown_remaining_sec"] <= 60
     ]
-    if alternating_minor_cooldown:
-        return alternating_minor_cooldown[0]
+    if minor_cooldown_candidates:
+        minor_cooldown_candidates.sort(key=lambda a: (a["cooldown_remaining_sec"], a["last_used_at"]))
+        chosen = random.choice(minor_cooldown_candidates[:max(1, len(minor_cooldown_candidates) // 2 + 1)])
+        scraper_logger.info(
+            f"[AuthRotation] Fallback: Selected account '{chosen['email']}' with minor cooldown ({chosen['cooldown_remaining_sec']}s) "
+            f"(Excluded active email: '{clean_exclude}')."
+        )
+        return chosen
 
-    # If all other accounts are exhausted/on long cooldown, do not attempt standby with an exhausted account
+    scraper_logger.warning(f"[AuthRotation] No eligible alternating account available (Excluded: '{clean_exclude}').")
     return None
 
 
@@ -613,6 +643,11 @@ def _authenticate_single_account_worker(
                     json.dump(cookies_data, fp, ensure_ascii=False, indent=4)
                 os.replace(temp_file, target_file)
 
+                # Record account usage timestamp and active email
+                mark_account_used(curr_email)
+                global _last_active_email
+                _last_active_email = curr_email.strip().lower()
+
                 # Only update global RAM caches immediately if saving active session
                 if not is_standby:
                     try:
@@ -701,6 +736,11 @@ def promote_standby_to_active() -> bool:
             with open(temp_file, "w", encoding="utf-8") as fp:
                 json.dump(standby_data, fp, ensure_ascii=False, indent=4)
             os.replace(temp_file, COOKIES_FILE)
+
+            # Record account usage timestamp and active email
+            mark_account_used(email_promoted)
+            global _last_active_email
+            _last_active_email = email_promoted.strip().lower()
 
             # Record start of the newly promoted active session
             record_session_start(email_promoted, saved_at=saved_at)
