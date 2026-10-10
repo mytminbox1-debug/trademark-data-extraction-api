@@ -183,22 +183,18 @@ class SessionDaemon:
                 headers["Tab-Token"] = tab_token
 
             r = sess.get(
-                f"{BASE_URL}/TradeMarkApplication/GetCaptcha",
+                f"{BASE_URL}/TradeMarkApplication/eregister",
                 headers=headers,
                 timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT),
                 allow_redirects=False
             )
-            # Portal redirects (302) to login if session has expired on server
+            # Portal redirects (301, 302) to login or returns 401/403 if session has expired on server
             if r.status_code in (301, 302, 401, 403):
                 return False
 
             if r.status_code == 200:
-                # Must be a valid JSON with a non-empty question
-                try:
-                    res_j = r.json()
-                    return bool(res_j.get("question"))
-                except Exception:
-                    return False
+                body_low = r.text.lower()
+                return "national" in body_low or "trademark" in body_low or "eregister" in body_low
 
             return False
         except Exception as e:
@@ -310,13 +306,18 @@ class SessionDaemon:
                                 self._active_heartbeat_status = "HEALTHY"
                                 self._standby_status = "IDLE"
                                 last_active_ping_time = time.time()
+                                last_standby_ping_time = time.time()
                                 scraper_logger.info("[SessionDaemon] 0ms Hot-Swap completed successfully!")
+                                time.sleep(2)
+                                continue
                             else:
                                 scraper_logger.warning("[SessionDaemon] Standby promotion failed. Falling back to direct re-auth...")
                                 load_or_refresh_cookies(session, headers, force_refresh=True)
                                 self._prewarm_active_tokens_memory(session, headers)
                                 self._last_renew = datetime.now(timezone.utc)
                                 last_active_ping_time = time.time()
+                                last_standby_ping_time = time.time()
+                                continue
                         else:
                             scraper_logger.warning("[SessionDaemon] Standby session ping failed before promotion! Invalidating standby & renewing directly...")
                             invalidate_standby_cookies()
@@ -324,6 +325,8 @@ class SessionDaemon:
                             self._prewarm_active_tokens_memory(session, headers)
                             self._last_renew = datetime.now(timezone.utc)
                             last_active_ping_time = time.time()
+                            last_standby_ping_time = time.time()
+                            continue
                     else:
                         scraper_logger.info(f"[SessionDaemon] Renewing active session directly (Age: {active_age:.0f}s)...")
                         load_or_refresh_cookies(session, headers, force_refresh=True)
@@ -331,6 +334,8 @@ class SessionDaemon:
                         self._prewarm_active_tokens_memory(session, headers)
                         self._last_renew = datetime.now(timezone.utc)
                         last_active_ping_time = time.time()
+                        last_standby_ping_time = time.time()
+                        continue
 
                 # -------------------------------------------------------------
                 # CASE 2: PROACTIVE STANDBY PRE-WARM (Age >= 18 min and < 22 min)
@@ -370,7 +375,7 @@ class SessionDaemon:
                 # -------------------------------------------------------------
                 # CASE 4: PERIODIC HEARTBEAT ON STANDBY SESSION (Keep warm)
                 # -------------------------------------------------------------
-                if standby_valid and (time.time() - last_standby_ping_time >= HEARTBEAT_INTERVAL_SECONDS):
+                if is_standby_cookie_valid() and (time.time() - last_standby_ping_time >= HEARTBEAT_INTERVAL_SECONDS):
                     scraper_logger.debug("[SessionDaemon] Sending keep-alive heartbeat ping to standby session...")
                     st_ok = self._ping_session_file(STANDBY_COOKIES_FILE)
                     if st_ok:

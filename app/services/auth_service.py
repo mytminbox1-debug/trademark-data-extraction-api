@@ -50,28 +50,8 @@ def get_safe_tab_token(session: requests.Session) -> str:
 
 
 def logout_portal_session(cookie_dict: Optional[dict] = None, user_agent: Optional[str] = None):
-    """Sends graceful logout requests to IP India portal to clear server-side session state and prevent 90s lockouts."""
-    if not cookie_dict:
-        return
-    try:
-        sess = requests.Session()
-        sess.cookies.update(cookie_dict)
-        ua = user_agent or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        headers = {
-            'User-Agent': ua,
-            'Connection': 'close',
-        }
-        tab_token = cookie_dict.get("TabToken", "")
-        if tab_token:
-            headers["Tab-Token"] = tab_token
-
-        for ep in ["/Home/Logout", "/TradeMarkApplication/Logout"]:
-            try:
-                sess.get(f"{BASE_URL}{ep}", headers=headers, timeout=(3, 5), allow_redirects=False)
-            except Exception:
-                pass
-    except Exception as e:
-        scraper_logger.debug(f"Logout notice: {e}")
+    """No-op: IP India portal has no logout endpoint; hitting fake logout endpoints triggers anti-bot unclean logout lockouts."""
+    pass
 
 
 def _get_env_val_flexible(candidate_keys: List[str]) -> str:
@@ -272,16 +252,6 @@ def invalidate_cookies(reason: str = "EXPIRED"):
     try:
         record_session_end(reason=reason)
         if os.path.exists(COOKIES_FILE):
-            try:
-                with open(COOKIES_FILE, "r", encoding="utf-8") as f:
-                    old_cdata = json.load(f)
-                threading.Thread(
-                    target=logout_portal_session,
-                    args=(old_cdata.get("cookies", {}), old_cdata.get("user_agent")),
-                    daemon=True
-                ).start()
-            except Exception:
-                pass
             os.remove(COOKIES_FILE)
             scraper_logger.info(f"Invalidated cached active session cookies (Reason: {reason}).")
         try:
@@ -717,19 +687,6 @@ def promote_standby_to_active() -> bool:
 
             # Record end of previous active session before swapping
             record_session_end(reason="PROACTIVE_HOT_SWAP")
-
-            # Perform graceful logout for previous active session so it doesn't get locked out on portal
-            if os.path.exists(COOKIES_FILE):
-                try:
-                    with open(COOKIES_FILE, "r", encoding="utf-8") as f_prev:
-                        prev_data = json.load(f_prev)
-                    threading.Thread(
-                        target=logout_portal_session,
-                        args=(prev_data.get("cookies", {}), prev_data.get("user_agent")),
-                        daemon=True
-                    ).start()
-                except Exception:
-                    pass
 
             # Atomic swap to active cookies
             temp_file = COOKIES_FILE.with_suffix(".tmp")
