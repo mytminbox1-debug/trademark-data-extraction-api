@@ -429,15 +429,22 @@ def _authenticate_single_account_worker(
 
                 r_cap = candidate_session.get(f"{BASE_URL}/Otp/GetCaptcha", headers=headers_cap, timeout=req_timeout)
                 if r_cap.status_code == 200:
-                    captcha_data = r_cap.json()
-                    captcha_q = captcha_data.get("question", "").strip()
-                    if captcha_q:
-                        captcha_ans = solve_math_captcha(captcha_q)
-                        if captcha_ans is not None:
-                            break
+                    try:
+                        captcha_data = r_cap.json()
+                        captcha_q = captcha_data.get("question", "").strip()
+                        if captcha_q:
+                            captcha_ans = solve_math_captcha(captcha_q)
+                            if captcha_ans is not None:
+                                break
+                        else:
+                            scraper_logger.warning(f"[Auth] Empty CAPTCHA question for '{curr_email}' (attempt {cap_attempt}/3). Body: {r_cap.text[:100]}")
+                    except Exception as json_err:
+                        scraper_logger.warning(f"[Auth] Non-JSON CAPTCHA response for '{curr_email}' (attempt {cap_attempt}/3): {json_err} - Body: {r_cap.text[:100]}")
+                else:
+                    scraper_logger.warning(f"[Auth] GetCaptcha returned HTTP {r_cap.status_code} for '{curr_email}' (attempt {cap_attempt}/3)")
             except Exception as e_cap:
-                scraper_logger.debug(f"Captcha fetch attempt {cap_attempt}/3 notice for {curr_email}: {e_cap}")
-            time.sleep(0.5 * cap_attempt)
+                scraper_logger.warning(f"[Auth] Captcha fetch attempt {cap_attempt}/3 exception for '{curr_email}': {e_cap}")
+            time.sleep(1.0 * cap_attempt)
 
         if captcha_ans is None:
             scraper_logger.warning(f"Failed to obtain valid CAPTCHA question from portal for '{curr_email}' after 3 attempts.")
@@ -795,18 +802,25 @@ def login(session: requests.Session, retry_count: int = 0, max_retries: int = 5)
                 return login(session, retry_count=retry_count + 1, max_retries=max_retries)
             raise AuthenticationFailedException("Candidate account failed to authenticate.")
 
-        # Dual-Race Pair (Top 2 ready accounts race simultaneously, rest stay in reserve)
-        racing_accounts = ready_accounts[:2]
-        scraper_logger.info(f"Launching Dual-Racing Auth with {len(racing_accounts)} Gmail account(s) simultaneously (Fastest OTP Wins)...")
+        # Dual-Race Pair (Rotate candidate accounts on each retry attempt so we don't hammer the same 2 accounts)
+        shift = (retry_count * 2) % len(ready_accounts)
+        rotated_pool = ready_accounts[shift:] + ready_accounts[:shift]
+        racing_accounts = rotated_pool[:2]
+        scraper_logger.info(f"Launching Dual-Racing Auth with {len(racing_accounts)} Gmail account(s) ({', '.join(a['email'] for a in racing_accounts)})...")
 
         stop_event = threading.Event()
         winner_cookies = None
 
         executor = ThreadPoolExecutor(max_workers=len(racing_accounts), thread_name_prefix="DualRace")
         try:
+            def _staggered_worker(account_item, delay_sec):
+                if delay_sec > 0:
+                    time.sleep(delay_sec)
+                return _authenticate_single_account_worker(account_item, stop_event)
+
             futures = {
-                executor.submit(_authenticate_single_account_worker, acc, stop_event): acc["email"]
-                for acc in racing_accounts
+                executor.submit(_staggered_worker, acc, i * 1.5): acc["email"]
+                for i, acc in enumerate(racing_accounts)
             }
 
             for future in as_completed(futures):

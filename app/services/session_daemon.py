@@ -349,27 +349,21 @@ class SessionDaemon:
                         self.trigger_standby_prewarm()
 
                 # -------------------------------------------------------------
-                # CASE 3: PERIODIC HEARTBEAT ON ACTIVE SESSION
+                # CASE 3: PERIODIC KEEP-ALIVE PING ON ACTIVE SESSION (Idle Prevention)
                 # -------------------------------------------------------------
                 if time.time() - last_active_ping_time >= HEARTBEAT_INTERVAL_SECONDS:
                     if active_valid:
-                        scraper_logger.debug(f"[SessionDaemon] Sending keep-alive heartbeat ping to active session (Age: {active_age:.0f}s)...")
+                        scraper_logger.debug(f"[SessionDaemon] Sending keep-alive ping to active session (Age: {active_age:.0f}s)...")
                         ok = self._ping_session_file(COOKIES_FILE)
                         if ok:
                             self._last_active_heartbeat = datetime.now(timezone.utc)
                             self._active_heartbeat_status = "HEALTHY"
                         else:
-                            scraper_logger.warning("[SessionDaemon] Active heartbeat dropped. Attempting hot-swap or direct re-auth...")
-                            self._active_heartbeat_status = "PORTAL_REJECTED"
-                            record_session_end(reason="HEARTBEAT_DROPPED_PORTAL_TIMEOUT")
-                            standby_alive = standby_valid and self._ping_session_file(STANDBY_COOKIES_FILE)
-                            if standby_alive:
-                                promote_standby_to_active()
-                            else:
-                                invalidate_standby_cookies()
-                                load_or_refresh_cookies(session, headers, force_refresh=True)
-                                self._prewarm_active_tokens_memory(session, headers)
-                            self._last_renew = datetime.now(timezone.utc)
+                            # Government portal may be temporarily busy processing active user queries.
+                            # NEVER destroy a healthy active session on a single ping timeout!
+                            # Active queries auto-heal naturally; proactive rotation handles renewal at 16m.
+                            scraper_logger.warning(f"[SessionDaemon] Keep-alive ping missed (Age: {active_age:.0f}s). Keeping active session intact.")
+                            self._active_heartbeat_status = "BUSY"
                     last_active_ping_time = time.time()
 
                 # -------------------------------------------------------------
