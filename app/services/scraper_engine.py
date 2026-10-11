@@ -438,6 +438,8 @@ class TrademarkScraper:
                 j_resp = _json.loads(res_trimmed)
                 j_msg = j_resp.get("message", "") or str(j_resp)
                 if not j_resp.get("success", False):
+                    if "unauthorized" in j_msg.lower() or "login" in j_msg.lower() or "expired" in j_msg.lower():
+                        raise ScraperPortalException(f"Portal session unauthorized/dropped ({j_msg}). Auto-swapping session...")
                     raise CaptchaSolveException(f"Portal rejected search submission: {j_msg}")
             except _json.JSONDecodeError:
                 pass
@@ -563,6 +565,8 @@ class TrademarkScraper:
                     is_session_expired = (
                         not is_cookie_valid()
                         or "session dropped" in str(ex).lower()
+                        or "unauthorized" in str(ex).lower()
+                        or "session unauthorized" in str(ex).lower()
                         or (attempt >= 2 and "expired session" in str(ex).lower())
                     )
 
