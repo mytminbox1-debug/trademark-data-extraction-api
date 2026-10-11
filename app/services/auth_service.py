@@ -416,11 +416,32 @@ def _authenticate_single_account_worker(
         if stop_event.is_set():
             return None
 
-        # Step 1: Solve CAPTCHA
-        r_cap = candidate_session.get(f"{BASE_URL}/Otp/GetCaptcha", headers=headers, timeout=req_timeout)
-        captcha_data = r_cap.json()
-        captcha_q = captcha_data.get("question", "")
-        captcha_ans = solve_math_captcha(captcha_q)
+        # Step 1: Solve CAPTCHA with resilient retry loop
+        captcha_ans = None
+        for cap_attempt in range(1, 4):
+            if stop_event.is_set():
+                return None
+            try:
+                headers_cap = headers.copy()
+                headers_cap['Accept'] = 'application/json, text/plain, */*'
+                headers_cap['X-Requested-With'] = 'XMLHttpRequest'
+                headers_cap['Referer'] = f"{BASE_URL}/"
+
+                r_cap = candidate_session.get(f"{BASE_URL}/Otp/GetCaptcha", headers=headers_cap, timeout=req_timeout)
+                if r_cap.status_code == 200:
+                    captcha_data = r_cap.json()
+                    captcha_q = captcha_data.get("question", "").strip()
+                    if captcha_q:
+                        captcha_ans = solve_math_captcha(captcha_q)
+                        if captcha_ans is not None:
+                            break
+            except Exception as e_cap:
+                scraper_logger.debug(f"Captcha fetch attempt {cap_attempt}/3 notice for {curr_email}: {e_cap}")
+            time.sleep(0.5 * cap_attempt)
+
+        if captcha_ans is None:
+            scraper_logger.warning(f"Failed to obtain valid CAPTCHA question from portal for '{curr_email}' after 3 attempts.")
+            return None
 
         has_mobile = bool(curr_mobile and len(curr_mobile) == 10)
         has_email = bool(curr_email and "@" in curr_email)
@@ -639,7 +660,8 @@ def _authenticate_single_account_worker(
 
     except Exception as ex:
         scraper_logger.warning(f"Candidate worker error for {curr_email}: {ex}")
-        mark_account_cooldown(curr_email, 45)
+        if "captcha" not in str(ex).lower():
+            mark_account_cooldown(curr_email, 30)
 
     return None
 

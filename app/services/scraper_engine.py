@@ -425,7 +425,19 @@ class TrademarkScraper:
             self.validate_captcha(captcha, public_key)
             res_html = self.submit_form(token, captcha, clean_app_no)
 
-        sel = Selector(res_html)
+        # Handle portal JSON response (e.g. captcha error or search validation failure)
+        res_trimmed = res_html.strip()
+        if res_trimmed.startswith("{") and res_trimmed.endswith("}"):
+            try:
+                import json as _json
+                j_resp = _json.loads(res_trimmed)
+                j_msg = j_resp.get("message", "") or str(j_resp)
+                if not j_resp.get("success", False):
+                    raise CaptchaSolveException(f"Portal rejected search submission: {j_msg}")
+            except _json.JSONDecodeError:
+                pass
+
+        sel = Selector(text=res_html, type='html')
 
         # Check for "Record Not Found"
         if "no record found" in res_html.lower() or "record not found" in res_html.lower():
