@@ -65,3 +65,14 @@ def force_session_swap():
         "message": "Successfully promoted standby session to active (0ms swap)." if promoted else "Failed to promote standby session."
     }
 
+
+@router.post("/clear-db", summary="Clear Master DB Records & Logs")
+def clear_database_records():
+    """
+    Manually clears all master trademark records and audit logs from the database on demand.
+    """
+    from app.database import clear_db_data
+    clear_db_data()
+    return {"success": True, "message": "All database application records and logs cleared successfully."}
+
+

@@ -28,6 +28,7 @@ DB_POOL_SIZE = int(str(os.getenv("DB_POOL_SIZE", "30")).strip("\"' \t\r\n"))
 DB_MAX_OVERFLOW = int(str(os.getenv("DB_MAX_OVERFLOW", "20")).strip("\"' \t\r\n"))
 DB_POOL_RECYCLE = int(str(os.getenv("DB_POOL_RECYCLE", "1800")).strip("\"' \t\r\n"))  # 30 mins
 DB_POOL_TIMEOUT = int(str(os.getenv("DB_POOL_TIMEOUT", "15")).strip("\"' \t\r\n"))
+CLEAR_DB_ON_DEPLOY = os.getenv("CLEAR_DB_ON_DEPLOY", "true").strip().lower() in ("true", "1", "yes")
 
 # Credentials & User Settings for IMAP OTP Login
 EMAIL = os.getenv("EMAIL", "nirajchauhan5911@gmail.com").strip("\"' \t\r\n")

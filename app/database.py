@@ -13,6 +13,7 @@ from app.config import (
     DB_MAX_OVERFLOW,
     DB_POOL_RECYCLE,
     DB_POOL_TIMEOUT,
+    CLEAR_DB_ON_DEPLOY,
 )
 from app.models.db_models import (
     Base,
@@ -93,9 +94,38 @@ def init_db() -> None:
                     pass
 
         app_logger.info("Database schema initialized successfully (trademark_applications, api_hit_logs, scraper_audit_logs, system_error_logs).")
+        
+        # Reset/Clear all database data on deployment/startup if enabled
+        if CLEAR_DB_ON_DEPLOY:
+            clear_db_data()
     except Exception as e:
         app_logger.error(f"Critical error initializing database tables: {e}", exc_info=True)
         raise DatabaseException(f"Database initialization failed: {str(e)}")
+
+
+def clear_db_data() -> None:
+    """
+    Clears all application records and logs from the database on deploy/startup.
+    Supports both PostgreSQL (TRUNCATE CASCADE) and SQLite (DELETE).
+    """
+    global engine
+    try:
+        if not DATABASE_URL.startswith("sqlite"):
+            with engine.connect() as conn:
+                conn.execute(text('TRUNCATE TABLE "trademark_applications", "api_hit_logs", "scraper_audit_logs", "system_error_logs" RESTART IDENTITY CASCADE;'))
+                conn.commit()
+            app_logger.info("🧹 [DEPLOYMENT RESET] Successfully cleared all data from PostgreSQL tables (trademark_applications, logs).")
+        else:
+            with engine.connect() as conn:
+                for tbl in ["trademark_applications", "api_hit_logs", "scraper_audit_logs", "system_error_logs"]:
+                    try:
+                        conn.execute(text(f'DELETE FROM "{tbl}";'))
+                    except Exception:
+                        pass
+                conn.commit()
+            app_logger.info("🧹 [DEPLOYMENT RESET] Successfully cleared all data from SQLite tables (trademark_applications, logs).")
+    except Exception as e:
+        app_logger.warning(f"Notice clearing database records on deployment reset: {e}")
 
 
 def get_db() -> Generator[Session, None, None]:
