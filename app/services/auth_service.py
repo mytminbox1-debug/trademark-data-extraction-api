@@ -212,7 +212,8 @@ def get_otp_from_gmail(
                 for msg in messages:
                     if msg.date:
                         try:
-                            if msg.date.timestamp() < (min_time - 30):
+                            # Strictly ignore messages that arrived before OTP request was sent
+                            if msg.date.timestamp() < (min_time - 2):
                                 continue
                         except Exception:
                             pass

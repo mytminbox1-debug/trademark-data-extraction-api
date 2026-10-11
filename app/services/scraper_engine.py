@@ -194,10 +194,13 @@ class TrademarkScraper:
                 if is_dead_session:
                     scraper_logger.warning("Active session expired on IP India portal (HTML login redirect detected on GetCaptcha).")
                     from app.services.auth_service import invalidate_cookies, promote_standby_to_active, is_standby_cookie_valid
-                    invalidate_cookies(reason="CAPTCHA_HTML_LOGIN_REDIRECT")
                     if is_standby_cookie_valid():
+                        scraper_logger.info("[Scraper] Hot-swapping to ready Standby session immediately (0ms)...")
                         promote_standby_to_active()
-                    self._ensure_session(force_refresh=True)
+                        self._ensure_session(force_refresh=False)
+                    else:
+                        invalidate_cookies(reason="CAPTCHA_HTML_LOGIN_REDIRECT")
+                        self._ensure_session(force_refresh=True)
                     continue
 
                 if res.status_code == 200:

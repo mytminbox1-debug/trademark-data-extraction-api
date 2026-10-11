@@ -43,9 +43,9 @@ API_SECRET_KEY = os.getenv("API_SECRET_KEY", os.getenv("API_KEY", "tm_live_secre
 API_KEYS_RAW = os.getenv("API_KEYS", "").strip("\"' \t\r\n")
 
 # Session & Cookie Expiry Settings (in seconds)
-COOKIE_EXPIRE_SECONDS = 25 * 60  # 25 minutes
-STANDBY_PREWARM_THRESHOLD_SECONDS = int(os.getenv("STANDBY_PREWARM_THRESHOLD_SECONDS", str(18 * 60)))  # 18 minutes
-PROACTIVE_RENEWAL_SECONDS = int(os.getenv("PROACTIVE_RENEWAL_SECONDS", str(22 * 60)))  # 22 minutes
+COOKIE_EXPIRE_SECONDS = 20 * 60  # 20 minutes (safely within portal limits)
+STANDBY_PREWARM_THRESHOLD_SECONDS = int(os.getenv("STANDBY_PREWARM_THRESHOLD_SECONDS", str(12 * 60)))  # 12 minutes
+PROACTIVE_RENEWAL_SECONDS = int(os.getenv("PROACTIVE_RENEWAL_SECONDS", str(16 * 60)))  # 16 minutes (swaps before portal drops)
 HEARTBEAT_INTERVAL_SECONDS = int(os.getenv("HEARTBEAT_INTERVAL_SECONDS", "60"))  # 60s keep-alive
 IMAP_TIMEOUT_SECONDS = int(os.getenv("IMAP_TIMEOUT_SECONDS", "45"))
 
