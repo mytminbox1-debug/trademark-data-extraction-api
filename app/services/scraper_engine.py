@@ -439,9 +439,15 @@ class TrademarkScraper:
 
         sel = Selector(text=res_html, type='html')
 
+        res_html_lower = res_html.lower()
+
         # Check for "Record Not Found"
-        if "no record found" in res_html.lower() or "record not found" in res_html.lower():
+        if "no record found" in res_html_lower or "record not found" in res_html_lower:
             raise RecordNotFoundException(f"Trademark application #{clean_app_no} not found on IP India portal.")
+
+        # Check for CAPTCHA rejection in HTML
+        if "captcha" in res_html_lower and ("invalid" in res_html_lower or "incorrect" in res_html_lower or "wrong" in res_html_lower):
+            raise CaptchaSolveException("Portal indicated invalid CAPTCHA answer. Auto-retrying with fresh CAPTCHA...")
 
         # Parse main results table
         main_row = sel.xpath('//div[@class="table-responsive"]//table[contains(@class,"nav-justified")]//tr[2]')
@@ -449,8 +455,11 @@ class TrademarkScraper:
             main_row = sel.xpath('//table[contains(@class,"nav-justified") and contains(@class,"table-bordered")]//tr[2]')
 
         if not main_row:
-            # If main row missing and not "record not found", session was invalidated by portal
-            raise ScraperPortalException("Portal returned invalid or expired session response. Auto-retry required.")
+            # Check if genuinely redirected to login/home
+            if "login" in res_html_lower or "/home/index" in res_html_lower or "session expired" in res_html_lower:
+                raise ScraperPortalException("Portal session dropped (Received login redirect).")
+            # Otherwise it's a captcha glitch or temporary blank page - retry with fresh captcha without killing session
+            raise CaptchaSolveException("Main results table row missing in portal response. Retrying with fresh CAPTCHA...")
 
         def _td_text(n):
             texts = main_row.xpath(f'.//td[{n}]//text()').getall() if main_row else []
@@ -544,8 +553,8 @@ class TrademarkScraper:
                     
                     is_session_expired = (
                         not is_cookie_valid()
-                        or "expired session" in str(ex).lower()
                         or "session dropped" in str(ex).lower()
+                        or (attempt >= 2 and "expired session" in str(ex).lower())
                     )
 
                     if is_session_expired:
