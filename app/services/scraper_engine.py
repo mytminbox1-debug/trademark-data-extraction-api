@@ -192,15 +192,23 @@ class TrademarkScraper:
                 )
 
                 if is_dead_session:
-                    scraper_logger.warning("Active session expired on IP India portal (HTML login redirect detected on GetCaptcha).")
+                    scraper_logger.warning(f"GetCaptcha received redirect/HTML (attempt {attempt}/4). Attempting search mode re-synchronization...")
+                    reinit_ok = self.select_search_mode(force=True)
+                    if reinit_ok:
+                        scraper_logger.info("[Scraper] Successfully re-synchronized National search mode on session.")
+                        continue
+
+                    scraper_logger.warning("Active session expired on IP India portal (Search mode re-init failed).")
                     from app.services.auth_service import invalidate_cookies, promote_standby_to_active, is_standby_cookie_valid
                     if is_standby_cookie_valid():
                         scraper_logger.info("[Scraper] Hot-swapping to ready Standby session immediately (0ms)...")
                         promote_standby_to_active()
                         self._ensure_session(force_refresh=False)
+                        self.select_search_mode(force=True)
                     else:
                         invalidate_cookies(reason="CAPTCHA_HTML_LOGIN_REDIRECT")
                         self._ensure_session(force_refresh=True)
+                        self.select_search_mode(force=True)
                     continue
 
                 if res.status_code == 200:
@@ -399,6 +407,9 @@ class TrademarkScraper:
         fetch_modal: bool = True
     ) -> Dict[str, Any]:
         """Core execution pipeline for a single trademark extraction attempt."""
+        # Synchronize active session cookies and search mode before worker threads
+        self._ensure_session(force_refresh=False)
+        self.select_search_mode(force=False)
         token = self.get_antiforgery_token()
         public_key = self.get_public_key()
 

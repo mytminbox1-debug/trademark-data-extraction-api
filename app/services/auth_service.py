@@ -837,6 +837,7 @@ def load_or_refresh_cookies(
 
                 if is_cookie_valid() and (not force_refresh or cookie_age < 25.0):
                     cookie_map = cdata.get("cookies", {})
+                    session.cookies.clear()
                     session.cookies.update(cookie_map)
                     ua = cdata.get("user_agent")
                     if ua:
@@ -844,6 +845,8 @@ def load_or_refresh_cookies(
                     tab_token = cookie_map.get("TabToken", "") or get_safe_tab_token(session)
                     if tab_token:
                         headers["Tab-Token"] = tab_token
+                    elif "Tab-Token" in headers:
+                        del headers["Tab-Token"]
 
                     try:
                         import app.services.scraper_engine as se
@@ -864,6 +867,7 @@ def load_or_refresh_cookies(
         # Perform dual-racing authentication
         cookies = login(session)
         if cookies:
+            session.cookies.clear()
             session.cookies.update(cookies)
             try:
                 if os.path.exists(COOKIES_FILE):
@@ -877,5 +881,7 @@ def load_or_refresh_cookies(
             tab_token = cookies.get("TabToken", "") or get_safe_tab_token(session)
             if tab_token:
                 headers["Tab-Token"] = tab_token
+            elif "Tab-Token" in headers:
+                del headers["Tab-Token"]
 
         return session

@@ -183,7 +183,7 @@ class SessionDaemon:
                 headers["Tab-Token"] = tab_token
 
             r = sess.get(
-                f"{BASE_URL}/TradeMarkApplication/eregister",
+                f"{BASE_URL}/TradeMarkApplication/ViewRegistered",
                 headers=headers,
                 timeout=(HTTP_CONNECT_TIMEOUT, HTTP_READ_TIMEOUT),
                 allow_redirects=False
@@ -194,7 +194,7 @@ class SessionDaemon:
 
             if r.status_code == 200:
                 body_low = r.text.lower()
-                return "national" in body_low or "trademark" in body_low or "eregister" in body_low
+                return "antiforgerytoken" in body_low or "trademarkapplication" in body_low or "national" in body_low
 
             return False
         except Exception as e:
