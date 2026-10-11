@@ -658,6 +658,13 @@ def _authenticate_single_account_worker(
                     json.dump(cookies_data, fp, ensure_ascii=False, indent=4)
                 os.replace(temp_file, target_file)
 
+                # Record dynamic login latency metric for adaptive pre-warming
+                try:
+                    from app.services.session_tracker import record_login_latency
+                    record_login_latency(time.time() - send_otp_time)
+                except Exception:
+                    pass
+
                 # Record account usage timestamp and active email
                 mark_account_used(curr_email)
                 global _last_active_email

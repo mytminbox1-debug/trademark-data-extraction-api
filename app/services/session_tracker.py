@@ -19,6 +19,59 @@ _current_session_info = {
     "session_id": None
 }
 
+_recent_login_latencies: List[float] = [15.0]
+
+
+def record_login_latency(duration_seconds: float):
+    """
+    Records the actual time taken to complete an OTP authentication attempt.
+    Used to dynamically adjust pre-warming lead times.
+    """
+    with _tracker_lock:
+        if duration_seconds > 0:
+            _recent_login_latencies.append(round(duration_seconds, 2))
+            if len(_recent_login_latencies) > 20:
+                _recent_login_latencies.pop(0)
+
+
+def get_dynamic_prewarm_lead_time_seconds() -> float:
+    """
+    Computes dynamic lead time for pre-warming based on observed login latency P90 * 2.0 safety factor.
+    Guarantees standby is pre-warmed just-in-time (~45s to 90s) before active session rotation,
+    so standby spends near-zero time sitting idle on the bench.
+    """
+    with _tracker_lock:
+        if not _recent_login_latencies:
+            return 50.0
+        sorted_lats = sorted(_recent_login_latencies)
+        p90_idx = int(len(sorted_lats) * 0.9)
+        p90_lat = sorted_lats[min(p90_idx, len(sorted_lats) - 1)]
+        dynamic_lead = max(45.0, min(90.0, p90_lat * 2.0))
+        return round(dynamic_lead, 1)
+
+
+def get_dynamic_rotation_target_seconds() -> float:
+    """
+    Dynamically computes target session lifetime based on rolling survival observations.
+    Adapts downward if portal drops sessions early (e.g. during heavy load peak hours),
+    or uses full baseline (22 minutes = 1320s) when healthy.
+    """
+    from app.config import PROACTIVE_RENEWAL_SECONDS
+    history = _load_history_from_disk()
+    if not history or len(history) < 3:
+        return float(PROACTIVE_RENEWAL_SECONDS)
+
+    recent_entries = history[-10:]
+    premature_durations = [
+        h["duration_seconds"] for h in recent_entries
+        if h.get("duration_seconds") and "PROACTIVE" not in h.get("termination_reason", "")
+    ]
+    if premature_durations and min(premature_durations) < PROACTIVE_RENEWAL_SECONDS:
+        safe_target = max(14 * 60.0, min(premature_durations) - 60.0)
+        return round(safe_target, 1)
+
+    return float(PROACTIVE_RENEWAL_SECONDS)
+
 
 def _load_history_from_disk() -> List[Dict[str, Any]]:
     """Loads session history list from JSON file."""

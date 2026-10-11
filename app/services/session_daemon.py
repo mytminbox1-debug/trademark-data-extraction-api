@@ -36,6 +36,8 @@ from app.services.session_tracker import (
     get_session_metrics,
     record_session_end,
     record_session_start,
+    get_dynamic_prewarm_lead_time_seconds,
+    get_dynamic_rotation_target_seconds,
 )
 
 
@@ -152,6 +154,8 @@ class SessionDaemon:
                 "standby_prewarm_threshold_sec": STANDBY_PREWARM_THRESHOLD_SECONDS,
                 "proactive_renewal_sec": PROACTIVE_RENEWAL_SECONDS,
                 "cookie_expire_sec": COOKIE_EXPIRE_SECONDS,
+                "dynamic_rotation_target_sec": get_dynamic_rotation_target_seconds(),
+                "dynamic_prewarm_lead_time_sec": get_dynamic_prewarm_lead_time_seconds(),
             },
             "lifespan_metrics": get_session_metrics(),
         }
@@ -287,13 +291,18 @@ class SessionDaemon:
                 active_valid = is_cookie_valid()
                 standby_valid = is_standby_cookie_valid()
 
+                # Self-Adaptive Dynamic Thresholds
+                dynamic_target = get_dynamic_rotation_target_seconds()
+                dynamic_lead_time = get_dynamic_prewarm_lead_time_seconds()
+                prewarm_trigger_age = max(30.0, dynamic_target - dynamic_lead_time)
+
                 # -------------------------------------------------------------
-                # CASE 1: PROACTIVE SWAP / ROTATION (Age >= 22 min or Active Invalid)
+                # CASE 1: DYNAMIC PROACTIVE SWAP / ROTATION (Age >= dynamic_target or Active Invalid)
                 # -------------------------------------------------------------
-                if active_age >= PROACTIVE_RENEWAL_SECONDS or not active_valid:
+                if active_age >= dynamic_target or not active_valid:
                     if standby_valid:
                         scraper_logger.info(
-                            f"[SessionDaemon] Active session reached threshold ({active_age:.0f}s). "
+                            f"[SessionDaemon] Active session reached dynamic threshold ({active_age:.0f}s / {dynamic_target:.0f}s). "
                             f"Verifying and promoting Standby session..."
                         )
                         # Pre-swap health check: verify standby session genuinely responds on IP India
@@ -338,12 +347,17 @@ class SessionDaemon:
                         continue
 
                 # -------------------------------------------------------------
-                # CASE 2: CONTINUOUS STANDBY PRE-WARM (Always keep 1 Standby session warm & ready)
+                # CASE 2: DYNAMIC JUST-IN-TIME STANDBY PRE-WARM
+                # Pre-warms ONLY when active session enters lead-time window (~45-90s before rotation)!
+                # Guarantees Standby session is 100% fresh with near-zero idle bench time.
                 # -------------------------------------------------------------
-                if not standby_valid and not self._is_prewarming:
+                needs_prewarm = (not standby_valid and not self._is_prewarming) and (
+                    (active_valid and active_age >= prewarm_trigger_age) or (not active_valid)
+                )
+                if needs_prewarm:
                     scraper_logger.info(
-                        "[SessionDaemon] Standby slot is empty or invalid. "
-                        "Triggering background standby pre-warming on alternating account..."
+                        f"[SessionDaemon] Dynamic Just-In-Time pre-warm triggered: Active age ({active_age:.0f}s) >= threshold ({prewarm_trigger_age:.0f}s, target: {dynamic_target:.0f}s, lead: {dynamic_lead_time:.0f}s). "
+                        f"Pre-warming fresh Standby session..."
                     )
                     self.trigger_standby_prewarm()
 
@@ -384,8 +398,8 @@ class SessionDaemon:
             except Exception as loop_err:
                 scraper_logger.warning(f"[SessionDaemon] Error in worker loop: {loop_err}")
 
-            # Sleep 15 seconds between loop checks for high responsiveness
-            for _ in range(15):
+            # Sleep 10 seconds between loop checks for tighter Just-In-Time responsiveness
+            for _ in range(10):
                 if not self._running:
                     break
                 time.sleep(1)
