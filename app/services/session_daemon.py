@@ -329,8 +329,8 @@ class SessionDaemon:
                             continue
                     else:
                         scraper_logger.info(f"[SessionDaemon] Renewing active session directly (Age: {active_age:.0f}s)...")
-                        load_or_refresh_cookies(session, headers, force_refresh=True)
                         record_session_end(reason="PROACTIVE_DIRECT_RENEWAL")
+                        load_or_refresh_cookies(session, headers, force_refresh=True)
                         self._prewarm_active_tokens_memory(session, headers)
                         self._last_renew = datetime.now(timezone.utc)
                         last_active_ping_time = time.time()

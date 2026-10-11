@@ -248,9 +248,25 @@ def get_otp_from_gmail(
     return ""
 
 
-def invalidate_cookies(reason: str = "EXPIRED"):
+def invalidate_cookies(reason: str = "EXPIRED", force: bool = False):
     """Removes cached cookies.json to force fresh authentication and records session lifespan."""
     try:
+        # Anti-storm guard: If session was created less than 45 seconds ago, do not destroy it unless force=True
+        if not force and os.path.exists(COOKIES_FILE):
+            try:
+                with open(COOKIES_FILE, "r", encoding="utf-8") as f:
+                    cdata = json.load(f)
+                saved_at = cdata.get("saved_at") or cdata.get("created_at") or 0
+                age = time.time() - saved_at
+                if age < 45.0:
+                    scraper_logger.warning(
+                        f"[AuthService] Ignored premature invalidate_cookies ({reason}): "
+                        f"Session created only {age:.1f}s ago. Preventing invalidation cascade storm."
+                    )
+                    return
+            except Exception:
+                pass
+
         record_session_end(reason=reason)
         if os.path.exists(COOKIES_FILE):
             os.remove(COOKIES_FILE)

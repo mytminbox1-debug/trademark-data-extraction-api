@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy import select
 
-from app.database import get_db
+from app.database import get_db, get_db_context
 from app.models.db_models import TrademarkApplication
 from app.models.schemas import TrademarkDetailResponse, BulkExtractionResponse
 from app.services.extraction_service import ExtractionService
@@ -29,29 +29,32 @@ class BulkListRequest(BaseModel):
 def get_trademark_record(
     application_number: str,
     request: Request,
-    force_refresh: bool = Query(False, description="Force re-scrape live from IP India portal"),
-    db: Session = Depends(get_db)
+    force_refresh: bool = Query(False, description="Force re-scrape live from IP India portal")
 ):
     """
     Retrieves trademark details from the master database.
     If the application is not yet stored, it automatically scrapes it live from IP India and saves it.
+    Releases database connections before initiating live scraping to prevent connection pool exhaustion.
     """
     clean_app_no = validate_application_number_path(application_number)
-    app_record = db.scalar(
-        select(TrademarkApplication).where(TrademarkApplication.application_number == clean_app_no)
-    )
     base_url = str(request.base_url).rstrip("/")
-    
-    if not app_record or force_refresh:
-        return extraction_service.extract_single_application(
-            app_no=clean_app_no,
-            db=db,
-            download_documents=False,
-            force_refresh=force_refresh,
-            base_url=base_url
-        )
 
-    return extraction_service.format_trademark_response(app_record, base_url=base_url)
+    if not force_refresh:
+        with get_db_context() as db:
+            app_record = db.scalar(
+                select(TrademarkApplication).where(TrademarkApplication.application_number == clean_app_no)
+            )
+            if app_record and app_record.modal_data:
+                return extraction_service.format_trademark_response(app_record, base_url=base_url)
+
+    # Scrape live from IP India without holding any database connection!
+    return extraction_service.extract_single_application(
+        app_no=clean_app_no,
+        db=None,
+        download_documents=False,
+        force_refresh=force_refresh,
+        base_url=base_url
+    )
 
 
 @router.post(

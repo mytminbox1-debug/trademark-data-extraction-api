@@ -122,7 +122,7 @@ class ExtractionService:
     def extract_single_application(
         self,
         app_no: str,
-        db: Session,
+        db: Optional[Session] = None,
         download_documents: bool = False,
         force_refresh: bool = False,
         base_url: str = ""
@@ -130,20 +130,41 @@ class ExtractionService:
         """
         Extracts details for a single application number.
         If force_refresh is False and valid record exists in DB with modal data, returns cached record.
+        Releases DB connections during live IP India portal scraping.
         """
         clean_app_no = validate_application_number_path(app_no)
-        existing = get_application_by_number(db, clean_app_no)
 
-        if not force_refresh and existing and existing.modal_data:
-            return self.format_trademark_response(existing, base_url=base_url)
+        if not force_refresh:
+            if db:
+                existing = get_application_by_number(db, clean_app_no)
+                if existing and existing.modal_data:
+                    return self.format_trademark_response(existing, base_url=base_url)
+            else:
+                from app.database import get_db_context
+                with get_db_context() as db_ctx:
+                    existing = get_application_by_number(db_ctx, clean_app_no)
+                    if existing and existing.modal_data:
+                        return self.format_trademark_response(existing, base_url=base_url)
 
-        # Scrape live from IP India with full modal popup data
+        # Scrape live from IP India with full modal popup data WITHOUT holding DB connection
         app_logger.info(f"Extracting live trademark details for #{clean_app_no}...")
         scraped_data = self.scraper.scrape_trademark(clean_app_no, download_documents=False, fetch_modal=True)
-        app_record, _, _ = upsert_trademark_record(
-            db=db,
-            data=scraped_data,
-            source="single_extract",
-            notes="Single on-demand metadata extraction"
-        )
-        return self.format_trademark_response(app_record, base_url=base_url)
+
+        if db:
+            app_record, _, _ = upsert_trademark_record(
+                db=db,
+                data=scraped_data,
+                source="single_extract",
+                notes="Single on-demand metadata extraction"
+            )
+            return self.format_trademark_response(app_record, base_url=base_url)
+        else:
+            from app.database import get_db_context
+            with get_db_context() as db_ctx:
+                app_record, _, _ = upsert_trademark_record(
+                    db=db_ctx,
+                    data=scraped_data,
+                    source="single_extract",
+                    notes="Single on-demand metadata extraction"
+                )
+                return self.format_trademark_response(app_record, base_url=base_url)

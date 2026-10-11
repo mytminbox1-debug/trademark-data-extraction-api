@@ -206,8 +206,11 @@ class TrademarkScraper:
                         self._ensure_session(force_refresh=False)
                         self.select_search_mode(force=True)
                     else:
-                        invalidate_cookies(reason="CAPTCHA_HTML_LOGIN_REDIRECT")
-                        self._ensure_session(force_refresh=True)
+                        if attempt >= 2:
+                            invalidate_cookies(reason="CAPTCHA_HTML_LOGIN_REDIRECT")
+                            self._ensure_session(force_refresh=True)
+                        else:
+                            self._ensure_session(force_refresh=False)
                         self.select_search_mode(force=True)
                     continue
 
