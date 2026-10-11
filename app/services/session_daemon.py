@@ -338,15 +338,14 @@ class SessionDaemon:
                         continue
 
                 # -------------------------------------------------------------
-                # CASE 2: PROACTIVE STANDBY PRE-WARM (Age >= 18 min and < 22 min)
+                # CASE 2: CONTINUOUS STANDBY PRE-WARM (Always keep 1 Standby session warm & ready)
                 # -------------------------------------------------------------
-                elif active_age >= STANDBY_PREWARM_THRESHOLD_SECONDS:
-                    if not standby_valid and not self._is_prewarming:
-                        scraper_logger.info(
-                            f"[SessionDaemon] Active session is {active_age:.0f}s old (>= {STANDBY_PREWARM_THRESHOLD_SECONDS}s threshold). "
-                            f"Triggering background standby pre-warming on alternating account..."
-                        )
-                        self.trigger_standby_prewarm()
+                if not standby_valid and not self._is_prewarming:
+                    scraper_logger.info(
+                        "[SessionDaemon] Standby slot is empty or invalid. "
+                        "Triggering background standby pre-warming on alternating account..."
+                    )
+                    self.trigger_standby_prewarm()
 
                 # -------------------------------------------------------------
                 # CASE 3: PERIODIC KEEP-ALIVE PING ON ACTIVE SESSION (Idle Prevention)

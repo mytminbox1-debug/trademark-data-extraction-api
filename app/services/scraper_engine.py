@@ -418,14 +418,16 @@ class TrademarkScraper:
 
         # Thread synchronization: Prevent concurrent workers from stomping on IP India's single CAPTCHA state
         with _portal_search_lock:
-            # Run store_application in parallel while fetching & solving captcha
-            with ThreadPoolExecutor(max_workers=2) as tpe:
-                fut_store = tpe.submit(self.store_application, clean_app_no, public_key)
-                captcha = self.solve_captcha()
-                fut_store.result()
+            # 1. Fetch & solve math captcha cleanly without race conditions
+            captcha = self.solve_captcha()
 
-            # Validate captcha
+            # 2. Store session data encrypted
+            self.store_application(clean_app_no, public_key)
+
+            # 3. Validate captcha
             self.validate_captcha(captcha, public_key)
+
+            # 4. Submit search form
             res_html = self.submit_form(token, captcha, clean_app_no)
 
         # Handle portal JSON response (e.g. captcha error or search validation failure)
@@ -452,10 +454,14 @@ class TrademarkScraper:
         if "captcha" in res_html_lower and ("invalid" in res_html_lower or "incorrect" in res_html_lower or "wrong" in res_html_lower):
             raise CaptchaSolveException("Portal indicated invalid CAPTCHA answer. Auto-retrying with fresh CAPTCHA...")
 
-        # Parse main results table
+        # Parse main results table with multi-layer XPath fallback
         main_row = sel.xpath('//div[@class="table-responsive"]//table[contains(@class,"nav-justified")]//tr[2]')
         if not main_row:
             main_row = sel.xpath('//table[contains(@class,"nav-justified") and contains(@class,"table-bordered")]//tr[2]')
+        if not main_row:
+            main_row = sel.xpath('//table//tr[.//a[contains(@onclick, "ViewAppDetails") or contains(@onclick, "ViewRegistration") or contains(@href, "ViewAppDetails")]]')
+        if not main_row:
+            main_row = sel.xpath('//table[contains(@class,"table")]//tr[position()>1 and .//a]')
 
         if not main_row:
             # Check if genuinely redirected to login/home
