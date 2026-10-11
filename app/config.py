@@ -57,10 +57,10 @@ DELAY_BETWEEN_STEPS_MAX = float(os.getenv("DELAY_BETWEEN_STEPS_MAX", "0.01"))
 DELAY_REQUEST_JITTER_MIN = float(os.getenv("DELAY_REQUEST_JITTER_MIN", "0.0"))
 DELAY_REQUEST_JITTER_MAX = float(os.getenv("DELAY_REQUEST_JITTER_MAX", "0.01"))
 
-# HTTP Client Timeouts & Retries
-HTTP_MAX_RETRIES = int(os.getenv("HTTP_MAX_RETRIES", "3"))
-HTTP_CONNECT_TIMEOUT = int(os.getenv("HTTP_CONNECT_TIMEOUT", "10"))
-HTTP_READ_TIMEOUT = int(os.getenv("HTTP_READ_TIMEOUT", "25"))
+# HTTP Client Timeouts & Retries (Optimized for fast failover and lock release)
+HTTP_MAX_RETRIES = int(os.getenv("HTTP_MAX_RETRIES", "1"))
+HTTP_CONNECT_TIMEOUT = int(os.getenv("HTTP_CONNECT_TIMEOUT", "8"))
+HTTP_READ_TIMEOUT = int(os.getenv("HTTP_READ_TIMEOUT", "18"))
 
 # User-Agent Pool for Rotation
 USER_AGENT_POOL = [

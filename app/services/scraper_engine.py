@@ -527,7 +527,7 @@ class TrademarkScraper:
         app_no: str,
         download_documents: bool = False,
         fetch_modal: bool = True,
-        max_retries: int = 4
+        max_retries: int = 2
     ) -> Dict[str, Any]:
         """
         Executes trademark scraping pipeline with automated self-healing retry loop.
