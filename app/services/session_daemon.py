@@ -3,6 +3,8 @@ import time
 import json
 import threading
 import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from typing import Dict, Any, Optional
 from datetime import datetime, timezone
 from pathlib import Path
@@ -175,6 +177,7 @@ class SessionDaemon:
             tab_token = cookies.get("TabToken", "")
 
             sess = requests.Session()
+            sess.verify = False
             sess.cookies.update(cookies)
             headers = {
                 'User-Agent': ua,
@@ -267,6 +270,7 @@ class SessionDaemon:
         time.sleep(2)
 
         session = requests.Session()
+        session.verify = False
         headers = {
             'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
             'Connection': 'keep-alive',

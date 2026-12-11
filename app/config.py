@@ -71,3 +71,15 @@ USER_AGENT_POOL = [
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Edge/122.0.0.0 Safari/537.36",
 ]
+
+# Trademark Journal Settings
+DOWNLOAD_DIR = Path(os.getenv("DOWNLOAD_DIR", str(PROJECT_ROOT / "downloads")))
+DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+(DOWNLOAD_DIR / "journals").mkdir(parents=True, exist_ok=True)
+(DOWNLOAD_DIR / "images").mkdir(parents=True, exist_ok=True)
+
+JOURNAL_BASE_URL = os.getenv("JOURNAL_BASE_URL", "https://search.ipindia.gov.in/IPOJournal/Journal/Trademark").strip("\"' \t\r\n")
+JOURNAL_DOWNLOAD_URL = os.getenv("JOURNAL_DOWNLOAD_URL", "https://search.ipindia.gov.in/IPOJournal/Journal/ViewJournal").strip("\"' \t\r\n")
+JOURNAL_DOWNLOAD_TIMEOUT = int(os.getenv("JOURNAL_DOWNLOAD_TIMEOUT", "180"))
+MAX_JOURNALS_TO_SCRAPE = int(os.getenv("MAX_JOURNALS_TO_SCRAPE", "1"))
+

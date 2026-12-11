@@ -25,14 +25,23 @@ Enterprise-grade, highly resilient REST API service for querying live trademark 
    - Solves addition, subtraction, multiplication, word-based numbers, and positional digit queries.
    - Implements PKCS#1 v1.5 RSA public key encryption for payload submission.
 
+6. **Trademark Journal & Logo Image Extraction Engine**:
+   - Automated scraping of weekly IP India Trademark Journals.
+   - High-speed concurrent PDF downloads with automatic integrity verification (`%PDF-`).
+   - Deep data parsing via PyMuPDF (fitz) into structured trademark fields.
+   - High-resolution logo extraction and specimen plate generation (`.jpg`) with direct image downloading.
+   - Export journals to Excel (`.xlsx`) with clickable image links.
+
 ---
 
 ## Tech Stack & Prerequisites
 
 - **Python 3.10+**
 - **FastAPI** + **Uvicorn**
-- **PostgreSQL** + **SQLAlchemy** + **Psycopg 3**
-- **Requests**, **Parsel**, **imap-tools**, **cryptography**
+- **PostgreSQL / SQLite** + **SQLAlchemy** + **Psycopg 3**
+- **PyMuPDF (fitz)** + **Pillow** (High-speed PDF & Image extraction)
+- **Requests**, **BeautifulSoup4**, **Parsel**, **imap-tools**, **cryptography**
+
 
 ---
 
@@ -128,6 +137,19 @@ Enterprise-grade, highly resilient REST API service for querying live trademark 
   "updated_at": "2026-09-17T01:47:35.817757+05:30"
 }
 ```
+
+### 3. Automatic Journal Scrape & Direct ZIP Download (Data + Photos)
+- **Endpoint**: `GET /api/v1/journal/download-zip` (or `POST`)
+- **Query Parameters**:
+  - `journal_number`: `"latest"` or specific journal number (e.g. `"2150"`)
+  - `max_parts`: Limit number of PDF parts (optional, e.g. `1` for Part-1)
+  - `max_pages`: Limit pages per part for quick testing (optional, e.g. `50`)
+  - `class_number`: Filter Excel by class 1-45 (optional)
+  - `force_refresh`: Re-scrape from IP India even if cached (default: `false`)
+- **Response**: Direct ZIP Archive (`Trademark_Journal_{journal_number}.zip`) containing:
+  - `Trademark_Journal_{journal_number}_Data.xlsx` (Complete tabular dataset)
+  - `photos/` folder containing all extracted trademark logo images (`<Application_Number>.jpg`)
+  - `README.txt` (Extraction timestamp, totals, and package documentation)
 
 ---
 

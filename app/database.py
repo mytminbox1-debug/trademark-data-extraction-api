@@ -21,6 +21,9 @@ from app.models.db_models import (
     ApiHitLog,
     ScraperAuditLog,
     SystemErrorLog,
+    Journal,
+    JournalPDFFile,
+    JournalTrademark,
 )
 from app.logger import app_logger
 from app.exceptions import DatabaseException

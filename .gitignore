@@ -16,12 +16,17 @@ session_history.json
 # Local databases & logs
 *.db
 *.sqlite3
+*.db-wal
+*.db-shm
 logs/
 data/
 output/
+downloads/
+*.zip
 
 # IDE & OS files
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+

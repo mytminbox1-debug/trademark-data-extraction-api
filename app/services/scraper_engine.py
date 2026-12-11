@@ -6,6 +6,8 @@ import random
 from typing import Optional, Dict, Any
 from concurrent.futures import ThreadPoolExecutor
 import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from parsel import Selector
@@ -56,6 +58,7 @@ class TrademarkScraper:
 
     def __init__(self, session: Optional[requests.Session] = None):
         self.session = session or requests.Session()
+        self.session.verify = False
 
         # Resilient HTTP connection pool with automatic retries on connection reset / 502 / 503 / 504
         retry_strategy = Retry(

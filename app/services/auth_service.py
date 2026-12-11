@@ -8,6 +8,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Tuple, List, Dict, Any
 import requests
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from imap_tools import MailBox, AND
 from sqlalchemy import select
 
@@ -420,6 +422,7 @@ def _authenticate_single_account_worker(
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
     }
     candidate_session = requests.Session()
+    candidate_session.verify = False
 
     try:
         if stop_event.is_set():

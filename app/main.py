@@ -7,12 +7,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.config import BASE_URL
+from app.config import BASE_URL, DOWNLOAD_DIR
 from app.database import init_db
 from app.api.v1.router import api_v1_router
 from app.logger import app_logger
 from app.services.session_daemon import session_daemon
 from app.exceptions import TrademarkApiException
+from fastapi.staticfiles import StaticFiles
+
 
 
 @asynccontextmanager
@@ -237,8 +239,12 @@ async def generic_exception_handler(request: Request, exc: Exception):
     )
 
 
+# Mount static downloads directory for images and PDFs
+app.mount("/downloads", StaticFiles(directory=str(DOWNLOAD_DIR)), name="downloads")
+
 # Register API routers
 app.include_router(api_v1_router)
+
 
 
 @app.get("/", include_in_schema=False)
